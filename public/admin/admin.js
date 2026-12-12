@@ -2,6 +2,9 @@ const API_BASE = '/api/v1';
 let accessToken = localStorage.getItem('rd_admin_token') || '';
 let destinationsCache = [];
 let placesCache = [];
+let usersCache = [];
+let tripsCache = [];
+let currentManagedTripId = '';
 
 const $ = (id) => document.getElementById(id);
 
@@ -57,6 +60,8 @@ function switchTab(tabName) {
   if (tabName === 'places') loadPlaces();
   if (tabName === 'users') loadUsers();
   if (tabName === 'trips') loadTrips();
+  if (tabName === 'notifications') loadNotifications();
+  if (tabName === 'ai') loadAiJobs();
   if (tabName === 'audit') loadAuditLogs();
 }
 
@@ -93,6 +98,8 @@ async function loadDashboard() {
     $('stat-destinations').textContent = dash.data.destinationsCount;
     $('stat-places').textContent = dash.data.placesCount;
     $('stat-trips').textContent = dash.data.tripsCount;
+    $('stat-ai').textContent = dash.data.aiJobsCount ?? 0;
+    $('stat-notifications').textContent = dash.data.notificationsCount ?? 0;
 
     $('dashboard-audit-body').innerHTML = logs.data
       .map(
@@ -170,6 +177,7 @@ async function loadPlaces() {
 async function loadUsers() {
   try {
     const res = await api('/admin/users?limit=100');
+    usersCache = res.data;
     $('users-body').innerHTML = res.data
       .map(
         (u) => `
@@ -185,6 +193,7 @@ async function loadUsers() {
           <button class="btn btn-secondary btn-sm" data-toggle-role="${escapeHtml(u.id)}" data-current-role="${escapeHtml(u.role)}">
             ${u.role === 'ADMIN' ? 'Make User' : 'Make Admin'}
           </button>
+          <button class="btn btn-danger btn-sm" data-del-user="${escapeHtml(u.id)}">Delete</button>
         </td>
       </tr>`,
       )
@@ -197,6 +206,7 @@ async function loadUsers() {
 async function loadTrips() {
   try {
     const res = await api('/admin/trips?limit=100');
+    tripsCache = res.data;
     $('trips-body').innerHTML = res.data
       .map(
         (t) => `
@@ -206,6 +216,146 @@ async function loadTrips() {
         <td>${escapeHtml(t.budgetAmount)} ${escapeHtml(t.budgetCurrency)}</td>
         <td>${escapeHtml(t.travelersCount)}</td>
         <td><span class="badge badge-info">${escapeHtml(t.status)}</span></td>
+        <td class="actions-cell">
+          <button class="btn btn-primary btn-sm" data-manage-trip="${escapeHtml(t.id)}">Manage</button>
+          <button class="btn btn-secondary btn-sm" data-edit-trip="${escapeHtml(t.id)}">Edit</button>
+          <button class="btn btn-danger btn-sm" data-del-trip="${escapeHtml(t.id)}">Delete</button>
+        </td>
+      </tr>`,
+      )
+      .join('');
+  } catch (err) {
+    showToast(err.message);
+  }
+}
+
+async function openManageTripModal(tripId) {
+  currentManagedTripId = tripId;
+  try {
+    const res = await api(`/admin/trips/${tripId}/details`);
+    const { trip, days, items, notes, expenses } = res.data;
+    $('td-title').textContent = `Manage: ${trip.name}`;
+
+    const dayOptions = days
+      .map((d) => `<option value="${escapeHtml(d.id)}">Day ${d.dayNumber}: ${escapeHtml(d.title)}</option>`)
+      .join('');
+
+    $('td-content').innerHTML = `
+      <div class="card" style="margin-bottom:14px;">
+        <h4 style="margin-bottom:10px;">Itinerary Days (${days.length}) & Items (${items.length})</h4>
+        <form id="td-add-day-form" style="display:flex; gap:8px; margin-bottom:10px;">
+          <input id="td-day-num" type="number" min="1" placeholder="Day #" style="width:90px" required />
+          <input id="td-day-title" placeholder="Day Title (e.g. Explore North Goa)" required />
+          <button type="submit" class="btn btn-primary btn-sm">+ Day</button>
+        </form>
+        ${
+          days.length > 0
+            ? `<form id="td-add-item-form" style="display:flex; gap:8px; margin-bottom:12px;">
+                <select id="td-item-day" style="width:180px">${dayOptions}</select>
+                <input id="td-item-name" placeholder="Activity / Place name" required />
+                <button type="submit" class="btn btn-secondary btn-sm">+ Item</button>
+              </form>`
+            : ''
+        }
+        ${days
+          .map(
+            (d) => `
+          <div style="border-top:1px solid var(--border); padding:8px 0;">
+            <div style="display:flex; justify-content:space-between; align-items:center;">
+              <strong>Day ${d.dayNumber}: ${escapeHtml(d.title)}</strong>
+              <button class="btn btn-danger btn-sm" data-td-del-day="${escapeHtml(d.id)}">Remove Day</button>
+            </div>
+            <ul style="margin:6px 0 0 18px; color:var(--muted); font-size:13px;">
+              ${items
+                .filter((i) => i.itineraryDayId === d.id)
+                .map(
+                  (i) => `<li>${escapeHtml(i.name)} <button class="btn btn-danger btn-sm" style="padding:1px 6px; font-size:11px; margin-left:6px;" data-td-del-item="${escapeHtml(i.id)}">x</button></li>`,
+                )
+                .join('')}
+            </ul>
+          </div>`,
+          )
+          .join('')}
+      </div>
+
+      <div class="card" style="margin-bottom:14px;">
+        <h4 style="margin-bottom:10px;">Trip Notes (${notes.length})</h4>
+        <form id="td-add-note-form" style="display:flex; gap:8px; margin-bottom:10px;">
+          <input id="td-note-title" placeholder="Note Title" required />
+          <input id="td-note-content" placeholder="Content" required />
+          <button type="submit" class="btn btn-primary btn-sm">+ Note</button>
+        </form>
+        ${notes
+          .map(
+            (n) => `
+          <div style="display:flex; justify-content:space-between; align-items:center; padding:6px 0; border-top:1px solid var(--border); font-size:13px;">
+            <div><strong>${escapeHtml(n.title)}</strong> (${escapeHtml(n.visibility)}): ${escapeHtml(n.content)}</div>
+            <button class="btn btn-danger btn-sm" data-td-del-note="${escapeHtml(n.id)}">x</button>
+          </div>`,
+          )
+          .join('')}
+      </div>
+
+      <div class="card">
+        <h4 style="margin-bottom:10px;">Expenses (${expenses.length})</h4>
+        <form id="td-add-exp-form" style="display:flex; gap:8px; margin-bottom:10px;">
+          <input id="td-exp-title" placeholder="Expense Title" required />
+          <input id="td-exp-amount" type="number" min="0" step="any" placeholder="Amount" style="width:110px" required />
+          <input id="td-exp-date" type="date" style="width:140px" required />
+          <button type="submit" class="btn btn-primary btn-sm">+ Expense</button>
+        </form>
+        ${expenses
+          .map(
+            (ex) => `
+          <div style="display:flex; justify-content:space-between; align-items:center; padding:6px 0; border-top:1px solid var(--border); font-size:13px;">
+            <div><strong>${escapeHtml(ex.title)}</strong> — ${escapeHtml(ex.amount)} ${escapeHtml(ex.currency)} (${escapeHtml(ex.expenseDate)})</div>
+            <button class="btn btn-danger btn-sm" data-td-del-exp="${escapeHtml(ex.id)}">x</button>
+          </div>`,
+          )
+          .join('')}
+      </div>
+    `;
+
+    $('trip-details-modal').classList.remove('hidden');
+  } catch (err) {
+    showToast(err.message);
+  }
+}
+
+async function loadNotifications() {
+  try {
+    const res = await api('/admin/notifications?limit=100');
+    $('notifications-body').innerHTML = res.data
+      .map(
+        (n) => `
+      <tr>
+        <td><strong>${escapeHtml(n.title)}</strong></td>
+        <td>${escapeHtml(n.message)}</td>
+        <td><span class="badge badge-info">${escapeHtml(n.type)}</span></td>
+        <td>${escapeHtml(String(n.userId).slice(0, 8))}...</td>
+        <td>${n.isRead ? 'Yes' : 'No'}</td>
+        <td><button class="btn btn-danger btn-sm" data-del-notif="${escapeHtml(n.id)}">Delete</button></td>
+      </tr>`,
+      )
+      .join('');
+  } catch (err) {
+    showToast(err.message);
+  }
+}
+
+async function loadAiJobs() {
+  try {
+    const res = await api('/admin/ai-jobs?limit=50');
+    $('ai-jobs-body').innerHTML = res.data
+      .map(
+        (j) => `
+      <tr>
+        <td>${escapeHtml(String(j.id).slice(0, 12))}...</td>
+        <td><span class="badge ${j.status === 'COMPLETED' ? 'badge-success' : 'badge-warning'}">${escapeHtml(j.status)}</span></td>
+        <td>${escapeHtml(j.provider || '-')} / ${escapeHtml(j.aiModel || '-')}</td>
+        <td>v${escapeHtml(j.revisionNumber)}</td>
+        <td>${escapeHtml(new Date(j.createdAt).toLocaleString())}</td>
+        <td><button class="btn btn-danger btn-sm" data-del-ai="${escapeHtml(j.id)}">Delete</button></td>
       </tr>`,
       )
       .join('');
@@ -274,6 +424,34 @@ async function openPlaceModal(place = null) {
   $('place-modal').classList.remove('hidden');
 }
 
+async function openTripModal(trip = null) {
+  if (destinationsCache.length === 0) {
+    const res = await api('/admin/destinations?limit=100');
+    destinationsCache = res.data;
+  }
+  if (usersCache.length === 0) {
+    const res = await api('/admin/users?limit=100');
+    usersCache = res.data;
+  }
+  $('trip-owner').innerHTML = usersCache
+    .map((u) => `<option value="${escapeHtml(u.id)}">${escapeHtml(u.displayName)} (${escapeHtml(u.email)})</option>`)
+    .join('');
+  $('trip-dest').innerHTML = destinationsCache
+    .map((d) => `<option value="${escapeHtml(d.id)}">${escapeHtml(d.name)}</option>`)
+    .join('');
+
+  $('trip-modal-title').textContent = trip ? 'Edit Trip' : 'Create Trip';
+  $('trip-id').value = trip?.id || '';
+  $('trip-owner-dest-row').classList.toggle('hidden', Boolean(trip));
+  $('trip-name').value = trip?.name || '';
+  $('trip-start').value = trip?.startDate || '2027-01-10';
+  $('trip-end').value = trip?.endDate || '2027-01-15';
+  $('trip-budget').value = trip?.budgetAmount ?? 30000;
+  $('trip-currency').value = trip?.budgetCurrency || 'INR';
+  $('trip-status').value = trip?.status || 'PLANNING';
+  $('trip-modal').classList.remove('hidden');
+}
+
 // Event Listeners
 $('login-form').addEventListener('submit', async (e) => {
   e.preventDefault();
@@ -308,9 +486,7 @@ document.querySelectorAll('.nav-btn').forEach((btn) => {
 
 $('refresh-dashboard-btn').addEventListener('click', loadDashboard);
 $('add-destination-btn').addEventListener('click', () => openDestinationModal());
-$('close-dest-modal').addEventListener('click', () =>
-  $('destination-modal').classList.add('hidden'),
-);
+$('close-dest-modal').addEventListener('click', () => $('destination-modal').classList.add('hidden'));
 
 $('destination-form').addEventListener('submit', async (e) => {
   e.preventDefault();
@@ -329,19 +505,12 @@ $('destination-form').addEventListener('submit', async (e) => {
     featured: $('dest-featured').value === 'true',
     status: $('dest-status').value,
   };
-
   try {
     if (id) {
-      await api(`/admin/destinations/${id}`, {
-        method: 'PUT',
-        body: JSON.stringify(payload),
-      });
+      await api(`/admin/destinations/${id}`, { method: 'PUT', body: JSON.stringify(payload) });
       showToast('Destination updated');
     } else {
-      await api('/admin/destinations', {
-        method: 'POST',
-        body: JSON.stringify(payload),
-      });
+      await api('/admin/destinations', { method: 'POST', body: JSON.stringify(payload) });
       showToast('Destination created');
     }
     $('destination-modal').classList.add('hidden');
@@ -352,9 +521,7 @@ $('destination-form').addEventListener('submit', async (e) => {
 });
 
 $('add-place-btn').addEventListener('click', () => openPlaceModal());
-$('close-place-modal').addEventListener('click', () =>
-  $('place-modal').classList.add('hidden'),
-);
+$('close-place-modal').addEventListener('click', () => $('place-modal').classList.add('hidden'));
 
 $('place-form').addEventListener('submit', async (e) => {
   e.preventDefault();
@@ -369,19 +536,12 @@ $('place-form').addEventListener('submit', async (e) => {
     longitude: parseFloat($('place-lon').value),
     description: $('place-desc').value.trim(),
   };
-
   try {
     if (id) {
-      await api(`/admin/places/${id}`, {
-        method: 'PUT',
-        body: JSON.stringify(payload),
-      });
+      await api(`/admin/places/${id}`, { method: 'PUT', body: JSON.stringify(payload) });
       showToast('Place updated');
     } else {
-      await api('/admin/places', {
-        method: 'POST',
-        body: JSON.stringify(payload),
-      });
+      await api('/admin/places', { method: 'POST', body: JSON.stringify(payload) });
       showToast('Place created');
     }
     $('place-modal').classList.add('hidden');
@@ -391,72 +551,281 @@ $('place-form').addEventListener('submit', async (e) => {
   }
 });
 
+$('add-user-btn').addEventListener('click', () => $('user-modal').classList.remove('hidden'));
+$('close-user-modal').addEventListener('click', () => $('user-modal').classList.add('hidden'));
+
+$('user-form').addEventListener('submit', async (e) => {
+  e.preventDefault();
+  try {
+    await api('/admin/users', {
+      method: 'POST',
+      body: JSON.stringify({
+        displayName: $('user-name').value.trim(),
+        email: $('user-email').value.trim(),
+        password: $('user-password').value,
+        role: $('user-role').value,
+      }),
+    });
+    showToast('User created');
+    $('user-modal').classList.add('hidden');
+    $('user-form').reset();
+    loadUsers();
+  } catch (err) {
+    showToast(err.message);
+  }
+});
+
+$('add-trip-btn').addEventListener('click', () => openTripModal());
+$('close-trip-modal').addEventListener('click', () => $('trip-modal').classList.add('hidden'));
+$('close-td-modal').addEventListener('click', () => $('trip-details-modal').classList.add('hidden'));
+
+$('trip-form').addEventListener('submit', async (e) => {
+  e.preventDefault();
+  const id = $('trip-id').value;
+  try {
+    if (id) {
+      await api(`/admin/trips/${id}`, {
+        method: 'PUT',
+        body: JSON.stringify({
+          name: $('trip-name').value.trim(),
+          startDate: $('trip-start').value,
+          endDate: $('trip-end').value,
+          budgetAmount: parseFloat($('trip-budget').value),
+          budgetCurrency: $('trip-currency').value.trim().toUpperCase(),
+          status: $('trip-status').value,
+        }),
+      });
+      showToast('Trip updated');
+    } else {
+      await api('/admin/trips', {
+        method: 'POST',
+        body: JSON.stringify({
+          ownerId: $('trip-owner').value,
+          destinationId: $('trip-dest').value,
+          name: $('trip-name').value.trim(),
+          startDate: $('trip-start').value,
+          endDate: $('trip-end').value,
+          budgetAmount: parseFloat($('trip-budget').value),
+          budgetCurrency: $('trip-currency').value.trim().toUpperCase(),
+          status: $('trip-status').value,
+        }),
+      });
+      showToast('Trip created');
+    }
+    $('trip-modal').classList.add('hidden');
+    loadTrips();
+  } catch (err) {
+    showToast(err.message);
+  }
+});
+
+$('send-notif-btn').addEventListener('click', async () => {
+  if (usersCache.length === 0) {
+    const res = await api('/admin/users?limit=100');
+    usersCache = res.data;
+  }
+  $('notif-user').innerHTML =
+    '<option value="">-- Broadcast to ALL Active Users --</option>' +
+    usersCache
+      .map((u) => `<option value="${escapeHtml(u.id)}">${escapeHtml(u.displayName)} (${escapeHtml(u.email)})</option>`)
+      .join('');
+  $('notif-modal').classList.remove('hidden');
+});
+$('close-notif-modal').addEventListener('click', () => $('notif-modal').classList.add('hidden'));
+
+$('notif-form').addEventListener('submit', async (e) => {
+  e.preventDefault();
+  try {
+    const userId = $('notif-user').value || undefined;
+    await api('/admin/notifications', {
+      method: 'POST',
+      body: JSON.stringify({
+        userId,
+        title: $('notif-title').value.trim(),
+        message: $('notif-message').value.trim(),
+      }),
+    });
+    showToast('Notification sent');
+    $('notif-modal').classList.add('hidden');
+    $('notif-form').reset();
+    loadNotifications();
+  } catch (err) {
+    showToast(err.message);
+  }
+});
+
+$('run-weather-test').addEventListener('click', async () => {
+  try {
+    const res = await api(
+      `/weather/current?latitude=${encodeURIComponent($('test-weather-lat').value)}&longitude=${encodeURIComponent($('test-weather-lon').value)}`,
+    );
+    $('integration-output').textContent = JSON.stringify(res.data, null, 2);
+  } catch (err) {
+    $('integration-output').textContent = err.message;
+  }
+});
+
+$('run-curr-test').addEventListener('click', async () => {
+  try {
+    const res = await api(
+      `/currency/convert?amount=${encodeURIComponent($('test-curr-amount').value)}&from=${encodeURIComponent($('test-curr-from').value)}&to=${encodeURIComponent($('test-curr-to').value)}`,
+    );
+    $('integration-output').textContent = JSON.stringify(res.data, null, 2);
+  } catch (err) {
+    $('integration-output').textContent = err.message;
+  }
+});
+
+// Delegated form submits inside Manage Trip Modal
+document.addEventListener('submit', async (e) => {
+  if (e.target.id === 'td-add-day-form') {
+    e.preventDefault();
+    try {
+      await api(`/admin/trips/${currentManagedTripId}/itinerary/days`, {
+        method: 'POST',
+        body: JSON.stringify({
+          dayNumber: parseInt($('td-day-num').value, 10),
+          title: $('td-day-title').value.trim(),
+        }),
+      });
+      openManageTripModal(currentManagedTripId);
+    } catch (err) {
+      showToast(err.message);
+    }
+  }
+  if (e.target.id === 'td-add-item-form') {
+    e.preventDefault();
+    try {
+      await api(`/admin/trips/${currentManagedTripId}/itinerary/items`, {
+        method: 'POST',
+        body: JSON.stringify({
+          dayId: $('td-item-day').value,
+          name: $('td-item-name').value.trim(),
+        }),
+      });
+      openManageTripModal(currentManagedTripId);
+    } catch (err) {
+      showToast(err.message);
+    }
+  }
+  if (e.target.id === 'td-add-note-form') {
+    e.preventDefault();
+    try {
+      await api(`/admin/trips/${currentManagedTripId}/notes`, {
+        method: 'POST',
+        body: JSON.stringify({
+          title: $('td-note-title').value.trim(),
+          content: $('td-note-content').value.trim(),
+        }),
+      });
+      openManageTripModal(currentManagedTripId);
+    } catch (err) {
+      showToast(err.message);
+    }
+  }
+  if (e.target.id === 'td-add-exp-form') {
+    e.preventDefault();
+    try {
+      await api(`/admin/trips/${currentManagedTripId}/expenses`, {
+        method: 'POST',
+        body: JSON.stringify({
+          title: $('td-exp-title').value.trim(),
+          category: 'OTHER',
+          amount: parseFloat($('td-exp-amount').value),
+          currency: 'INR',
+          expenseDate: $('td-exp-date').value,
+        }),
+      });
+      openManageTripModal(currentManagedTripId);
+    } catch (err) {
+      showToast(err.message);
+    }
+  }
+});
+
 // Delegated table actions
 document.addEventListener('click', async (e) => {
-  const editDestId = e.target.dataset.editDest;
-  if (editDestId) {
-    const dest = destinationsCache.find((d) => d.id === editDestId);
-    if (dest) openDestinationModal(dest);
-  }
-
-  const delDestId = e.target.dataset.delDest;
-  if (delDestId && confirm('Delete or deactivate this destination?')) {
-    try {
-      await api(`/admin/destinations/${delDestId}`, { method: 'DELETE' });
+  const ds = e.target.dataset;
+  try {
+    if (ds.editDest) {
+      const dest = destinationsCache.find((d) => d.id === ds.editDest);
+      if (dest) openDestinationModal(dest);
+    }
+    if (ds.delDest && confirm('Delete or deactivate this destination?')) {
+      await api(`/admin/destinations/${ds.delDest}`, { method: 'DELETE' });
       showToast('Destination removed');
       loadDestinations();
-    } catch (err) {
-      showToast(err.message);
     }
-  }
-
-  const editPlaceId = e.target.dataset.editPlace;
-  if (editPlaceId) {
-    const place = placesCache.find((p) => p.id === editPlaceId);
-    if (place) openPlaceModal(place);
-  }
-
-  const delPlaceId = e.target.dataset.delPlace;
-  if (delPlaceId && confirm('Delete or deactivate this place?')) {
-    try {
-      await api(`/admin/places/${delPlaceId}`, { method: 'DELETE' });
+    if (ds.editPlace) {
+      const place = placesCache.find((p) => p.id === ds.editPlace);
+      if (place) openPlaceModal(place);
+    }
+    if (ds.delPlace && confirm('Delete or deactivate this place?')) {
+      await api(`/admin/places/${ds.delPlace}`, { method: 'DELETE' });
       showToast('Place removed');
       loadPlaces();
-    } catch (err) {
-      showToast(err.message);
     }
-  }
-
-  const statusUserId = e.target.dataset.toggleStatus;
-  if (statusUserId) {
-    const nextStatus =
-      e.target.dataset.currentStatus === 'ACTIVE' ? 'DISABLED' : 'ACTIVE';
-    try {
-      await api(`/admin/users/${statusUserId}/status`, {
+    if (ds.toggleStatus) {
+      const next = ds.currentStatus === 'ACTIVE' ? 'DISABLED' : 'ACTIVE';
+      await api(`/admin/users/${ds.toggleStatus}/status`, {
         method: 'PATCH',
-        body: JSON.stringify({ accountStatus: nextStatus }),
+        body: JSON.stringify({ accountStatus: next }),
       });
-      showToast(`User status updated to ${nextStatus}`);
+      showToast(`User status updated to ${next}`);
       loadUsers();
-    } catch (err) {
-      showToast(err.message);
     }
-  }
-
-  const roleUserId = e.target.dataset.toggleRole;
-  if (roleUserId) {
-    const nextRole =
-      e.target.dataset.currentRole === 'ADMIN' ? 'USER' : 'ADMIN';
-    try {
-      await api(`/admin/users/${roleUserId}/role`, {
+    if (ds.toggleRole) {
+      const next = ds.currentRole === 'ADMIN' ? 'USER' : 'ADMIN';
+      await api(`/admin/users/${ds.toggleRole}/role`, {
         method: 'PATCH',
-        body: JSON.stringify({ role: nextRole }),
+        body: JSON.stringify({ role: next }),
       });
-      showToast(`User role updated to ${nextRole}`);
+      showToast(`User role updated to ${next}`);
       loadUsers();
-    } catch (err) {
-      showToast(err.message);
     }
+    if (ds.delUser && confirm('Soft-delete this user?')) {
+      await api(`/admin/users/${ds.delUser}`, { method: 'DELETE' });
+      showToast('User deleted');
+      loadUsers();
+    }
+    if (ds.manageTrip) openManageTripModal(ds.manageTrip);
+    if (ds.editTrip) {
+      const trip = tripsCache.find((t) => t.id === ds.editTrip);
+      if (trip) openTripModal(trip);
+    }
+    if (ds.delTrip && confirm('Soft-delete this trip?')) {
+      await api(`/admin/trips/${ds.delTrip}`, { method: 'DELETE' });
+      showToast('Trip deleted');
+      loadTrips();
+    }
+    if (ds.tdDelDay) {
+      await api(`/admin/trips/${currentManagedTripId}/itinerary/days/${ds.tdDelDay}`, { method: 'DELETE' });
+      openManageTripModal(currentManagedTripId);
+    }
+    if (ds.tdDelItem) {
+      await api(`/admin/trips/${currentManagedTripId}/itinerary/items/${ds.tdDelItem}`, { method: 'DELETE' });
+      openManageTripModal(currentManagedTripId);
+    }
+    if (ds.tdDelNote) {
+      await api(`/admin/trips/${currentManagedTripId}/notes/${ds.tdDelNote}`, { method: 'DELETE' });
+      openManageTripModal(currentManagedTripId);
+    }
+    if (ds.tdDelExp) {
+      await api(`/admin/trips/${currentManagedTripId}/expenses/${ds.tdDelExp}`, { method: 'DELETE' });
+      openManageTripModal(currentManagedTripId);
+    }
+    if (ds.delNotif) {
+      await api(`/admin/notifications/${ds.delNotif}`, { method: 'DELETE' });
+      showToast('Notification deleted');
+      loadNotifications();
+    }
+    if (ds.delAi) {
+      await api(`/admin/ai-jobs/${ds.delAi}`, { method: 'DELETE' });
+      showToast('AI job deleted');
+      loadAiJobs();
+    }
+  } catch (err) {
+    showToast(err.message);
   }
 });
 

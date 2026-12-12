@@ -14,7 +14,7 @@
         <span class="brand-badge">ADMIN</span>
         <h1>RouteDeck</h1>
       </div>
-      <p class="subtitle">Sign in with your administrator account to manage destinations, places, users, and trips.</p>
+      <p class="subtitle">Sign in with your administrator account to manage the entire RouteDeck platform.</p>
       <form id="login-form">
         <div class="form-group">
           <label for="login-email">Email</label>
@@ -43,7 +43,9 @@
           <button class="nav-btn" data-tab="destinations">Destinations</button>
           <button class="nav-btn" data-tab="places">Places & Attractions</button>
           <button class="nav-btn" data-tab="users">Users</button>
-          <button class="nav-btn" data-tab="trips">Trips</button>
+          <button class="nav-btn" data-tab="trips">Trips & Itinerary</button>
+          <button class="nav-btn" data-tab="notifications">Notifications</button>
+          <button class="nav-btn" data-tab="ai">AI & Integrations</button>
           <button class="nav-btn" data-tab="audit">Audit Logs</button>
         </nav>
       </div>
@@ -62,35 +64,18 @@
           <button id="refresh-dashboard-btn" class="btn btn-secondary btn-sm">Refresh</button>
         </div>
         <div class="stats-grid">
-          <div class="stat-card">
-            <div class="stat-label">Total Users</div>
-            <div id="stat-users" class="stat-value">0</div>
-          </div>
-          <div class="stat-card">
-            <div class="stat-label">Destinations</div>
-            <div id="stat-destinations" class="stat-value">0</div>
-          </div>
-          <div class="stat-card">
-            <div class="stat-label">Places</div>
-            <div id="stat-places" class="stat-value">0</div>
-          </div>
-          <div class="stat-card">
-            <div class="stat-label">Active Trips</div>
-            <div id="stat-trips" class="stat-value">0</div>
-          </div>
+          <div class="stat-card"><div class="stat-label">Total Users</div><div id="stat-users" class="stat-value">0</div></div>
+          <div class="stat-card"><div class="stat-label">Destinations</div><div id="stat-destinations" class="stat-value">0</div></div>
+          <div class="stat-card"><div class="stat-label">Places</div><div id="stat-places" class="stat-value">0</div></div>
+          <div class="stat-card"><div class="stat-label">Active Trips</div><div id="stat-trips" class="stat-value">0</div></div>
+          <div class="stat-card"><div class="stat-label">AI Jobs</div><div id="stat-ai" class="stat-value">0</div></div>
+          <div class="stat-card"><div class="stat-label">Notifications</div><div id="stat-notifications" class="stat-value">0</div></div>
         </div>
         <div class="card">
           <h3 style="margin-bottom: 14px; font-size: 16px;">Recent Audit Activity</h3>
           <div class="table-wrap">
             <table>
-              <thead>
-                <tr>
-                  <th>Action</th>
-                  <th>Target</th>
-                  <th>Actor ID</th>
-                  <th>Time</th>
-                </tr>
-              </thead>
+              <thead><tr><th>Action</th><th>Target</th><th>Actor ID</th><th>Time</th></tr></thead>
               <tbody id="dashboard-audit-body"></tbody>
             </table>
           </div>
@@ -105,17 +90,7 @@
         </div>
         <div class="card table-wrap">
           <table>
-            <thead>
-              <tr>
-                <th>Name</th>
-                <th>Type</th>
-                <th>Country</th>
-                <th>Currency</th>
-                <th>Featured</th>
-                <th>Status</th>
-                <th>Actions</th>
-              </tr>
-            </thead>
+            <thead><tr><th>Name</th><th>Type</th><th>Country</th><th>Currency</th><th>Featured</th><th>Status</th><th>Actions</th></tr></thead>
             <tbody id="destinations-body"></tbody>
           </table>
         </div>
@@ -129,16 +104,7 @@
         </div>
         <div class="card table-wrap">
           <table>
-            <thead>
-              <tr>
-                <th>Name</th>
-                <th>Category</th>
-                <th>Destination ID</th>
-                <th>Rating</th>
-                <th>Status</th>
-                <th>Actions</th>
-              </tr>
-            </thead>
+            <thead><tr><th>Name</th><th>Category</th><th>Destination</th><th>Rating</th><th>Status</th><th>Actions</th></tr></thead>
             <tbody id="places-body"></tbody>
           </table>
         </div>
@@ -148,18 +114,11 @@
       <section id="tab-users" class="tab-panel hidden">
         <div class="page-header">
           <h2>Users Management</h2>
+          <button id="add-user-btn" class="btn btn-primary">+ Create User</button>
         </div>
         <div class="card table-wrap">
           <table>
-            <thead>
-              <tr>
-                <th>Name</th>
-                <th>Email</th>
-                <th>Role</th>
-                <th>Status</th>
-                <th>Actions</th>
-              </tr>
-            </thead>
+            <thead><tr><th>Name</th><th>Email</th><th>Role</th><th>Status</th><th>Actions</th></tr></thead>
             <tbody id="users-body"></tbody>
           </table>
         </div>
@@ -168,40 +127,74 @@
       <!-- Trips Tab -->
       <section id="tab-trips" class="tab-panel hidden">
         <div class="page-header">
-          <h2>Platform Trips</h2>
+          <h2>Trips, Itinerary, Notes & Budget</h2>
+          <button id="add-trip-btn" class="btn btn-primary">+ Create Trip</button>
         </div>
         <div class="card table-wrap">
           <table>
-            <thead>
-              <tr>
-                <th>Trip Name</th>
-                <th>Dates</th>
-                <th>Budget</th>
-                <th>Travelers</th>
-                <th>Status</th>
-              </tr>
-            </thead>
+            <thead><tr><th>Trip Name</th><th>Dates</th><th>Budget</th><th>Travelers</th><th>Status</th><th>Actions</th></tr></thead>
             <tbody id="trips-body"></tbody>
+          </table>
+        </div>
+      </section>
+
+      <!-- Notifications Tab -->
+      <section id="tab-notifications" class="tab-panel hidden">
+        <div class="page-header">
+          <h2>Notifications & Broadcast</h2>
+          <button id="send-notif-btn" class="btn btn-primary">+ Send Notification</button>
+        </div>
+        <div class="card table-wrap">
+          <table>
+            <thead><tr><th>Title</th><th>Message</th><th>Type</th><th>User ID</th><th>Read</th><th>Actions</th></tr></thead>
+            <tbody id="notifications-body"></tbody>
+          </table>
+        </div>
+      </section>
+
+      <!-- AI & Integrations Tab -->
+      <section id="tab-ai" class="tab-panel hidden">
+        <div class="page-header">
+          <h2>AI Jobs & Live Integrations</h2>
+        </div>
+        <div class="card" style="margin-bottom: 20px;">
+          <h3 style="margin-bottom: 12px; font-size: 16px;">Live API Quick Tester</h3>
+          <div class="form-row">
+            <div class="form-group">
+              <label for="test-weather-lat">Weather (Lat, Lon)</label>
+              <div style="display:flex; gap:8px;">
+                <input id="test-weather-lat" value="15.2993" placeholder="Lat" />
+                <input id="test-weather-lon" value="74.1240" placeholder="Lon" />
+                <button id="run-weather-test" class="btn btn-secondary btn-sm">Test Weather</button>
+              </div>
+            </div>
+            <div class="form-group">
+              <label for="test-curr-amount">Currency Convert (Amount / From / To)</label>
+              <div style="display:flex; gap:8px;">
+                <input id="test-curr-amount" value="100" />
+                <input id="test-curr-from" value="USD" maxlength="3" />
+                <input id="test-curr-to" value="INR" maxlength="3" />
+                <button id="run-curr-test" class="btn btn-secondary btn-sm">Convert</button>
+              </div>
+            </div>
+          </div>
+          <pre id="integration-output" style="background:var(--bg); padding:12px; border-radius:8px; font-size:12px; color:#93c5fd; overflow-x:auto; max-height:180px;"></pre>
+        </div>
+        <div class="card table-wrap">
+          <h3 style="margin-bottom: 12px; font-size: 16px;">AI Generation Jobs</h3>
+          <table>
+            <thead><tr><th>Job ID</th><th>Status</th><th>Provider / Model</th><th>Revision</th><th>Created</th><th>Actions</th></tr></thead>
+            <tbody id="ai-jobs-body"></tbody>
           </table>
         </div>
       </section>
 
       <!-- Audit Logs Tab -->
       <section id="tab-audit" class="tab-panel hidden">
-        <div class="page-header">
-          <h2>Audit Logs</h2>
-        </div>
+        <div class="page-header"><h2>Audit Logs</h2></div>
         <div class="card table-wrap">
           <table>
-            <thead>
-              <tr>
-                <th>Action</th>
-                <th>Target Type</th>
-                <th>Target ID</th>
-                <th>Actor ID</th>
-                <th>Timestamp</th>
-              </tr>
-            </thead>
+            <thead><tr><th>Action</th><th>Target Type</th><th>Target ID</th><th>Actor ID</th><th>Timestamp</th></tr></thead>
             <tbody id="audit-body"></tbody>
           </table>
         </div>
@@ -219,74 +212,31 @@
       <form id="destination-form">
         <input type="hidden" id="dest-id" />
         <div class="form-row">
-          <div class="form-group">
-            <label for="dest-name">Name</label>
-            <input id="dest-name" required placeholder="Goa" />
-          </div>
-          <div class="form-group">
-            <label for="dest-slug">Slug</label>
-            <input id="dest-slug" required placeholder="goa" />
-          </div>
+          <div class="form-group"><label for="dest-name">Name</label><input id="dest-name" required /></div>
+          <div class="form-group"><label for="dest-slug">Slug</label><input id="dest-slug" required /></div>
         </div>
         <div class="form-row">
           <div class="form-group">
             <label for="dest-type">Type</label>
             <select id="dest-type">
-              <option value="CITY">CITY</option>
-              <option value="STATE">STATE</option>
-              <option value="COUNTRY">COUNTRY</option>
-              <option value="ISLAND">ISLAND</option>
-              <option value="TOURIST_REGION">TOURIST_REGION</option>
+              <option value="CITY">CITY</option><option value="STATE">STATE</option><option value="COUNTRY">COUNTRY</option><option value="ISLAND">ISLAND</option><option value="TOURIST_REGION">TOURIST_REGION</option>
             </select>
           </div>
-          <div class="form-group">
-            <label for="dest-country">Country Code (2-letter)</label>
-            <input id="dest-country" maxlength="2" required placeholder="IN" />
-          </div>
+          <div class="form-group"><label for="dest-country">Country Code</label><input id="dest-country" maxlength="2" required /></div>
         </div>
         <div class="form-row">
-          <div class="form-group">
-            <label for="dest-lat">Latitude</label>
-            <input id="dest-lat" type="number" step="any" required placeholder="15.2993" />
-          </div>
-          <div class="form-group">
-            <label for="dest-lon">Longitude</label>
-            <input id="dest-lon" type="number" step="any" required placeholder="74.1240" />
-          </div>
+          <div class="form-group"><label for="dest-lat">Latitude</label><input id="dest-lat" type="number" step="any" required /></div>
+          <div class="form-group"><label for="dest-lon">Longitude</label><input id="dest-lon" type="number" step="any" required /></div>
         </div>
         <div class="form-row">
-          <div class="form-group">
-            <label for="dest-tz">Timezone (IANA)</label>
-            <input id="dest-tz" required placeholder="Asia/Kolkata" />
-          </div>
-          <div class="form-group">
-            <label for="dest-currency">Currency (3-letter)</label>
-            <input id="dest-currency" maxlength="3" required placeholder="INR" />
-          </div>
+          <div class="form-group"><label for="dest-tz">Timezone</label><input id="dest-tz" required /></div>
+          <div class="form-group"><label for="dest-currency">Currency</label><input id="dest-currency" maxlength="3" required /></div>
         </div>
-        <div class="form-group">
-          <label for="dest-image">Image URL</label>
-          <input id="dest-image" placeholder="https://..." />
-        </div>
-        <div class="form-group">
-          <label for="dest-desc">Description</label>
-          <textarea id="dest-desc" rows="2"></textarea>
-        </div>
+        <div class="form-group"><label for="dest-image">Image URL</label><input id="dest-image" /></div>
+        <div class="form-group"><label for="dest-desc">Description</label><textarea id="dest-desc" rows="2"></textarea></div>
         <div class="form-row">
-          <div class="form-group">
-            <label for="dest-featured">Featured</label>
-            <select id="dest-featured">
-              <option value="true">Yes</option>
-              <option value="false">No</option>
-            </select>
-          </div>
-          <div class="form-group">
-            <label for="dest-status">Status</label>
-            <select id="dest-status">
-              <option value="ACTIVE">ACTIVE</option>
-              <option value="INACTIVE">INACTIVE</option>
-            </select>
-          </div>
+          <div class="form-group"><label for="dest-featured">Featured</label><select id="dest-featured"><option value="true">Yes</option><option value="false">No</option></select></div>
+          <div class="form-group"><label for="dest-status">Status</label><select id="dest-status"><option value="ACTIVE">ACTIVE</option><option value="INACTIVE">INACTIVE</option></select></div>
         </div>
         <button type="submit" class="btn btn-primary btn-full">Save Destination</button>
       </form>
@@ -302,64 +252,114 @@
       </div>
       <form id="place-form">
         <input type="hidden" id="place-id" />
-        <div class="form-group">
-          <label for="place-dest">Destination</label>
-          <select id="place-dest" required></select>
-        </div>
+        <div class="form-group"><label for="place-dest">Destination</label><select id="place-dest" required></select></div>
         <div class="form-row">
-          <div class="form-group">
-            <label for="place-name">Name</label>
-            <input id="place-name" required placeholder="Baga Beach" />
-          </div>
-          <div class="form-group">
-            <label for="place-slug">Slug</label>
-            <input id="place-slug" required placeholder="baga-beach" />
-          </div>
+          <div class="form-group"><label for="place-name">Name</label><input id="place-name" required /></div>
+          <div class="form-group"><label for="place-slug">Slug</label><input id="place-slug" required /></div>
         </div>
         <div class="form-row">
           <div class="form-group">
             <label for="place-category">Category</label>
             <select id="place-category">
-              <option value="TOURIST_ATTRACTION">TOURIST_ATTRACTION</option>
-              <option value="BEACH">BEACH</option>
-              <option value="HISTORICAL_PLACE">HISTORICAL_PLACE</option>
-              <option value="MUSEUM">MUSEUM</option>
-              <option value="RESTAURANT">RESTAURANT</option>
-              <option value="CAFE">CAFE</option>
-              <option value="SHOPPING">SHOPPING</option>
-              <option value="ADVENTURE_ACTIVITY">ADVENTURE_ACTIVITY</option>
-              <option value="NATURE_PARK">NATURE_PARK</option>
-              <option value="RELIGIOUS_PLACE">RELIGIOUS_PLACE</option>
-              <option value="ENTERTAINMENT">ENTERTAINMENT</option>
-              <option value="OTHER">OTHER</option>
+              <option value="TOURIST_ATTRACTION">TOURIST_ATTRACTION</option><option value="BEACH">BEACH</option><option value="HISTORICAL_PLACE">HISTORICAL_PLACE</option><option value="MUSEUM">MUSEUM</option><option value="RESTAURANT">RESTAURANT</option><option value="CAFE">CAFE</option><option value="SHOPPING">SHOPPING</option><option value="ADVENTURE_ACTIVITY">ADVENTURE_ACTIVITY</option><option value="NATURE_PARK">NATURE_PARK</option><option value="RELIGIOUS_PLACE">RELIGIOUS_PLACE</option><option value="ENTERTAINMENT">ENTERTAINMENT</option><option value="OTHER">OTHER</option>
             </select>
           </div>
-          <div class="form-group">
-            <label for="place-rating">Rating (0 - 5)</label>
-            <input id="place-rating" type="number" step="0.1" min="0" max="5" value="4.5" />
-          </div>
+          <div class="form-group"><label for="place-rating">Rating</label><input id="place-rating" type="number" step="0.1" min="0" max="5" value="4.5" /></div>
         </div>
         <div class="form-row">
-          <div class="form-group">
-            <label for="place-lat">Latitude</label>
-            <input id="place-lat" type="number" step="any" required placeholder="15.5553" />
-          </div>
-          <div class="form-group">
-            <label for="place-lon">Longitude</label>
-            <input id="place-lon" type="number" step="any" required placeholder="73.7517" />
-          </div>
+          <div class="form-group"><label for="place-lat">Latitude</label><input id="place-lat" type="number" step="any" required /></div>
+          <div class="form-group"><label for="place-lon">Longitude</label><input id="place-lon" type="number" step="any" required /></div>
         </div>
-        <div class="form-group">
-          <label for="place-desc">Description</label>
-          <textarea id="place-desc" rows="2"></textarea>
-        </div>
+        <div class="form-group"><label for="place-desc">Description</label><textarea id="place-desc" rows="2"></textarea></div>
         <button type="submit" class="btn btn-primary btn-full">Save Place</button>
       </form>
     </div>
   </div>
 
-  <div id="toast" class="toast hidden"></div>
+  <!-- User Modal -->
+  <div id="user-modal" class="modal-backdrop hidden">
+    <div class="modal">
+      <div class="modal-header">
+        <h3>Create User</h3>
+        <button id="close-user-modal" class="btn btn-secondary btn-sm">Close</button>
+      </div>
+      <form id="user-form">
+        <div class="form-group"><label for="user-name">Display Name</label><input id="user-name" required /></div>
+        <div class="form-group"><label for="user-email">Email</label><input id="user-email" type="email" required /></div>
+        <div class="form-group"><label for="user-password">Password (min 8 chars)</label><input id="user-password" type="password" minlength="8" required /></div>
+        <div class="form-group">
+          <label for="user-role">Role</label>
+          <select id="user-role"><option value="USER">USER</option><option value="ADMIN">ADMIN</option></select>
+        </div>
+        <button type="submit" class="btn btn-primary btn-full">Create User</button>
+      </form>
+    </div>
+  </div>
 
+  <!-- Create/Edit Trip Modal -->
+  <div id="trip-modal" class="modal-backdrop hidden">
+    <div class="modal">
+      <div class="modal-header">
+        <h3 id="trip-modal-title">Create Trip</h3>
+        <button id="close-trip-modal" class="btn btn-secondary btn-sm">Close</button>
+      </div>
+      <form id="trip-form">
+        <input type="hidden" id="trip-id" />
+        <div class="form-row" id="trip-owner-dest-row">
+          <div class="form-group"><label for="trip-owner">Owner</label><select id="trip-owner"></select></div>
+          <div class="form-group"><label for="trip-dest">Destination</label><select id="trip-dest"></select></div>
+        </div>
+        <div class="form-group"><label for="trip-name">Trip Name</label><input id="trip-name" required /></div>
+        <div class="form-row">
+          <div class="form-group"><label for="trip-start">Start Date</label><input id="trip-start" type="date" required /></div>
+          <div class="form-group"><label for="trip-end">End Date</label><input id="trip-end" type="date" required /></div>
+        </div>
+        <div class="form-row">
+          <div class="form-group"><label for="trip-budget">Budget Amount</label><input id="trip-budget" type="number" min="0" value="30000" /></div>
+          <div class="form-group"><label for="trip-currency">Currency</label><input id="trip-currency" maxlength="3" value="INR" /></div>
+        </div>
+        <div class="form-group">
+          <label for="trip-status">Status</label>
+          <select id="trip-status">
+            <option value="DRAFT">DRAFT</option><option value="PLANNING">PLANNING</option><option value="UPCOMING">UPCOMING</option><option value="ONGOING">ONGOING</option><option value="COMPLETED">COMPLETED</option><option value="CANCELLED">CANCELLED</option><option value="ARCHIVED">ARCHIVED</option>
+          </select>
+        </div>
+        <button type="submit" class="btn btn-primary btn-full">Save Trip</button>
+      </form>
+    </div>
+  </div>
+
+  <!-- Manage Trip Details Modal (Itinerary, Notes, Expenses) -->
+  <div id="trip-details-modal" class="modal-backdrop hidden">
+    <div class="modal" style="max-width: 760px;">
+      <div class="modal-header">
+        <h3 id="td-title">Manage Trip</h3>
+        <button id="close-td-modal" class="btn btn-secondary btn-sm">Close</button>
+      </div>
+      <div id="td-content"></div>
+    </div>
+  </div>
+
+  <!-- Notification Modal -->
+  <div id="notif-modal" class="modal-backdrop hidden">
+    <div class="modal">
+      <div class="modal-header">
+        <h3>Send Notification</h3>
+        <button id="close-notif-modal" class="btn btn-secondary btn-sm">Close</button>
+      </div>
+      <form id="notif-form">
+        <div class="form-group">
+          <label for="notif-user">Recipient (Optional — leave blank to broadcast to ALL)</label>
+          <select id="notif-user"><option value="">-- Broadcast to ALL Active Users --</option></select>
+        </div>
+        <div class="form-group"><label for="notif-title">Title</label><input id="notif-title" required /></div>
+        <div class="form-group"><label for="notif-message">Message</label><textarea id="notif-message" rows="3" required></textarea></div>
+        <button type="submit" class="btn btn-primary btn-full">Send</button>
+      </form>
+    </div>
+  </div>
+
+  <div id="toast" class="toast hidden"></div>
   <script src="/admin/admin.js"></script>
 </body>
 </html>

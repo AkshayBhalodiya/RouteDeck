@@ -1,5 +1,6 @@
 import {
   Body,
+  ConflictException,
   Controller,
   Delete,
   Get,
@@ -11,19 +12,84 @@ import {
   Query,
 } from '@nestjs/common';
 import { InjectModel } from '@nestjs/mongoose';
-import { ApiBearerAuth, ApiOperation, ApiProperty, ApiTags } from '@nestjs/swagger';
-import { IsEnum } from 'class-validator';
+import {
+  ApiBearerAuth,
+  ApiOperation,
+  ApiProperty,
+  ApiPropertyOptional,
+  ApiTags,
+} from '@nestjs/swagger';
+import {
+  IsDateString,
+  IsEmail,
+  IsEnum,
+  IsInt,
+  IsNotEmpty,
+  IsNumber,
+  IsOptional,
+  IsString,
+  Length,
+  Min,
+  MinLength,
+} from 'class-validator';
 import { Model } from 'mongoose';
 import { CurrentUser, ResponseMessage, Roles } from '../../common/decorators';
-import { buildPaginationMeta, PaginationQueryDto } from '../../common/dto/pagination.dto';
-import { AccountStatus, UserRole } from '../../common/enums';
+import {
+  buildPaginationMeta,
+  PaginationQueryDto,
+} from '../../common/dto/pagination.dto';
+import {
+  AccountStatus,
+  AuthProvider,
+  ExpenseCategory,
+  InvitationStatus,
+  ItineraryItemType,
+  NoteVisibility,
+  NotificationType,
+  TripRole,
+  TripStatus,
+  UserRole,
+} from '../../common/enums';
+import { hashPassword } from '../../common/utils/crypto.util';
+import {
+  AiGenerationJob,
+  AiGenerationJobDocument,
+} from '../../database/schemas/ai-generation-job.schema';
 import { AuditLog, AuditLogDocument } from '../../database/schemas/audit-log.schema';
 import {
   Destination,
   DestinationDocument,
 } from '../../database/schemas/destination.schema';
+import {
+  ItineraryDay,
+  ItineraryDayDocument,
+} from '../../database/schemas/itinerary-day.schema';
+import {
+  ItineraryItem,
+  ItineraryItemDocument,
+} from '../../database/schemas/itinerary-item.schema';
+import {
+  Notification,
+  NotificationDocument,
+} from '../../database/schemas/notification.schema';
 import { Place, PlaceDocument } from '../../database/schemas/place.schema';
+import {
+  TripExpense,
+  TripExpenseDocument,
+} from '../../database/schemas/trip-expense.schema';
+import {
+  TripMember,
+  TripMemberDocument,
+} from '../../database/schemas/trip-member.schema';
+import {
+  TripNote,
+  TripNoteDocument,
+} from '../../database/schemas/trip-note.schema';
 import { Trip, TripDocument } from '../../database/schemas/trip.schema';
+import {
+  UserPreference,
+  UserPreferenceDocument,
+} from '../../database/schemas/user-preference.schema';
 import { User, UserDocument } from '../../database/schemas/user.schema';
 import { DestinationsService } from '../destinations/destinations.service';
 import {
@@ -50,6 +116,149 @@ export class UpdateUserRoleDto {
   role: UserRole;
 }
 
+export class AdminCreateUserDto {
+  @ApiProperty({ example: 'Jane Doe' })
+  @IsString()
+  @IsNotEmpty()
+  displayName: string;
+
+  @ApiProperty({ example: 'jane@example.com' })
+  @IsEmail()
+  email: string;
+
+  @ApiProperty({ example: 'StrongPassword@123' })
+  @IsString()
+  @MinLength(8)
+  password: string;
+
+  @ApiPropertyOptional({ enum: UserRole, default: UserRole.USER })
+  @IsOptional()
+  @IsEnum(UserRole)
+  role?: UserRole = UserRole.USER;
+}
+
+export class AdminUpdateUserDto {
+  @ApiPropertyOptional()
+  @IsOptional()
+  @IsString()
+  @IsNotEmpty()
+  displayName?: string;
+
+  @ApiPropertyOptional({ enum: UserRole })
+  @IsOptional()
+  @IsEnum(UserRole)
+  role?: UserRole;
+
+  @ApiPropertyOptional({ enum: AccountStatus })
+  @IsOptional()
+  @IsEnum(AccountStatus)
+  accountStatus?: AccountStatus;
+}
+
+export class AdminCreateTripDto {
+  @ApiProperty()
+  @IsString()
+  @IsNotEmpty()
+  ownerId: string;
+
+  @ApiProperty()
+  @IsString()
+  @IsNotEmpty()
+  destinationId: string;
+
+  @ApiProperty()
+  @IsString()
+  @IsNotEmpty()
+  name: string;
+
+  @ApiProperty()
+  @IsDateString()
+  startDate: string;
+
+  @ApiProperty()
+  @IsDateString()
+  endDate: string;
+
+  @ApiPropertyOptional({ default: 0 })
+  @IsOptional()
+  @IsNumber()
+  @Min(0)
+  budgetAmount?: number = 0;
+
+  @ApiPropertyOptional({ default: 'USD' })
+  @IsOptional()
+  @IsString()
+  @Length(3, 3)
+  budgetCurrency?: string = 'USD';
+
+  @ApiPropertyOptional({ default: 1 })
+  @IsOptional()
+  @IsInt()
+  @Min(1)
+  travelersCount?: number = 1;
+
+  @ApiPropertyOptional({ enum: TripStatus, default: TripStatus.PLANNING })
+  @IsOptional()
+  @IsEnum(TripStatus)
+  status?: TripStatus = TripStatus.PLANNING;
+}
+
+export class AdminUpdateTripDto {
+  @ApiPropertyOptional()
+  @IsOptional()
+  @IsString()
+  name?: string;
+
+  @ApiPropertyOptional()
+  @IsOptional()
+  @IsDateString()
+  startDate?: string;
+
+  @ApiPropertyOptional()
+  @IsOptional()
+  @IsDateString()
+  endDate?: string;
+
+  @ApiPropertyOptional()
+  @IsOptional()
+  @IsNumber()
+  @Min(0)
+  budgetAmount?: number;
+
+  @ApiPropertyOptional()
+  @IsOptional()
+  @IsString()
+  @Length(3, 3)
+  budgetCurrency?: string;
+
+  @ApiPropertyOptional({ enum: TripStatus })
+  @IsOptional()
+  @IsEnum(TripStatus)
+  status?: TripStatus;
+}
+
+export class AdminCreateNotificationDto {
+  @ApiPropertyOptional({ description: 'Leave empty to broadcast to all active users' })
+  @IsOptional()
+  @IsString()
+  userId?: string;
+
+  @ApiProperty({ example: 'System Announcement' })
+  @IsString()
+  @IsNotEmpty()
+  title: string;
+
+  @ApiProperty({ example: 'New destinations have been added!' })
+  @IsString()
+  @IsNotEmpty()
+  message: string;
+
+  @ApiPropertyOptional({ enum: NotificationType, default: NotificationType.TRIP_REMINDER })
+  @IsOptional()
+  @IsEnum(NotificationType)
+  type?: NotificationType = NotificationType.TRIP_REMINDER;
+}
+
 @ApiTags('Admin')
 @ApiBearerAuth('access-token')
 @Roles(UserRole.ADMIN)
@@ -57,10 +266,26 @@ export class UpdateUserRoleDto {
 export class AdminController {
   constructor(
     @InjectModel(User.name) private readonly userModel: Model<UserDocument>,
+    @InjectModel(UserPreference.name)
+    private readonly prefModel: Model<UserPreferenceDocument>,
     @InjectModel(Destination.name)
     private readonly destinationModel: Model<DestinationDocument>,
     @InjectModel(Place.name) private readonly placeModel: Model<PlaceDocument>,
     @InjectModel(Trip.name) private readonly tripModel: Model<TripDocument>,
+    @InjectModel(TripMember.name)
+    private readonly tripMemberModel: Model<TripMemberDocument>,
+    @InjectModel(ItineraryDay.name)
+    private readonly dayModel: Model<ItineraryDayDocument>,
+    @InjectModel(ItineraryItem.name)
+    private readonly itemModel: Model<ItineraryItemDocument>,
+    @InjectModel(TripNote.name)
+    private readonly noteModel: Model<TripNoteDocument>,
+    @InjectModel(TripExpense.name)
+    private readonly expenseModel: Model<TripExpenseDocument>,
+    @InjectModel(Notification.name)
+    private readonly notificationModel: Model<NotificationDocument>,
+    @InjectModel(AiGenerationJob.name)
+    private readonly aiJobModel: Model<AiGenerationJobDocument>,
     @InjectModel(AuditLog.name)
     private readonly auditLogModel: Model<AuditLogDocument>,
     private readonly destinationsService: DestinationsService,
@@ -87,22 +312,33 @@ export class AdminController {
   @ResponseMessage('Admin dashboard retrieved successfully')
   @ApiOperation({ summary: 'Get admin dashboard metrics' })
   async dashboard() {
-    const [usersCount, destinationsCount, placesCount, tripsCount] =
-      await Promise.all([
-        this.userModel.countDocuments({}),
-        this.destinationModel.countDocuments({}),
-        this.placeModel.countDocuments({}),
-        this.tripModel.countDocuments({ deletedAt: null }),
-      ]);
+    const [
+      usersCount,
+      destinationsCount,
+      placesCount,
+      tripsCount,
+      aiJobsCount,
+      notificationsCount,
+    ] = await Promise.all([
+      this.userModel.countDocuments({}),
+      this.destinationModel.countDocuments({}),
+      this.placeModel.countDocuments({}),
+      this.tripModel.countDocuments({ deletedAt: null }),
+      this.aiJobModel.countDocuments({}),
+      this.notificationModel.countDocuments({}),
+    ]);
 
     return {
       usersCount,
       destinationsCount,
       placesCount,
       tripsCount,
+      aiJobsCount,
+      notificationsCount,
     };
   }
 
+  // ==================== USERS CRUD ====================
   @Get('users')
   @ResponseMessage('Users retrieved successfully')
   @ApiOperation({ summary: 'List all users (Admin only)' })
@@ -128,6 +364,39 @@ export class AdminController {
     };
   }
 
+  @Post('users')
+  @ResponseMessage('User created successfully')
+  @ApiOperation({ summary: 'Create a user or admin account (Admin only)' })
+  async createUser(
+    @CurrentUser('id') adminId: string,
+    @Body() dto: AdminCreateUserDto,
+  ) {
+    const email = dto.email.trim().toLowerCase();
+    const exists = await this.userModel.findOne({ email }).exec();
+    if (exists) {
+      throw new ConflictException('User with this email already exists');
+    }
+
+    const user = await this.userModel.create({
+      email,
+      passwordHash: await hashPassword(dto.password),
+      displayName: dto.displayName.trim(),
+      authProvider: AuthProvider.LOCAL,
+      role: dto.role || UserRole.USER,
+      accountStatus: AccountStatus.ACTIVE,
+      emailVerifiedAt: new Date(),
+    });
+
+    await this.prefModel.create({ userId: user._id });
+    await this.logAdminAction(adminId, 'USER_CREATED', 'USER', user._id, {
+      role: user.role,
+    });
+
+    const out = user.toJSON() as any;
+    delete out.passwordHash;
+    return out;
+  }
+
   @Get('users/:id')
   @ResponseMessage('User retrieved successfully')
   @ApiOperation({ summary: 'Get user details by ID (Admin only)' })
@@ -137,6 +406,24 @@ export class AdminController {
       .select('-passwordHash')
       .exec();
     if (!user) throw new NotFoundException('User not found');
+    return user.toJSON();
+  }
+
+  @Put('users/:id')
+  @ResponseMessage('User updated successfully')
+  @ApiOperation({ summary: 'Update user details (Admin only)' })
+  async updateUser(
+    @CurrentUser('id') adminId: string,
+    @Param('id') id: string,
+    @Body() dto: AdminUpdateUserDto,
+  ) {
+    const user = await this.userModel
+      .findByIdAndUpdate(id, dto, { new: true })
+      .select('-passwordHash')
+      .exec();
+    if (!user) throw new NotFoundException('User not found');
+
+    await this.logAdminAction(adminId, 'USER_UPDATED', 'USER', id, dto);
     return user.toJSON();
   }
 
@@ -184,54 +471,27 @@ export class AdminController {
     return user.toJSON();
   }
 
-  @Get('trips')
-  @ResponseMessage('Admin trips retrieved successfully')
-  @ApiOperation({ summary: 'List all trips across the platform (Admin only)' })
-  async listTrips(@Query() query: PaginationQueryDto) {
-    const page = query.page || 1;
-    const limit = query.limit || 20;
-    const skip = (page - 1) * limit;
+  @Delete('users/:id')
+  @ResponseMessage('User deleted successfully')
+  @ApiOperation({ summary: 'Soft-delete a user account (Admin only)' })
+  async deleteUser(
+    @CurrentUser('id') adminId: string,
+    @Param('id') id: string,
+  ) {
+    const user = await this.userModel
+      .findByIdAndUpdate(
+        id,
+        { accountStatus: AccountStatus.DELETED, deletedAt: new Date() },
+        { new: true },
+      )
+      .exec();
+    if (!user) throw new NotFoundException('User not found');
 
-    const [trips, total] = await Promise.all([
-      this.tripModel
-        .find({ deletedAt: null })
-        .sort({ createdAt: -1 })
-        .skip(skip)
-        .limit(limit)
-        .exec(),
-      this.tripModel.countDocuments({ deletedAt: null }),
-    ]);
-
-    return {
-      data: trips.map((t) => t.toJSON()),
-      meta: buildPaginationMeta(page, limit, total),
-    };
+    await this.logAdminAction(adminId, 'USER_DELETED', 'USER', id);
+    return { id, deleted: true };
   }
 
-  @Get('audit-logs')
-  @ResponseMessage('Audit logs retrieved successfully')
-  @ApiOperation({ summary: 'List administrative and security audit logs (Admin only)' })
-  async listAuditLogs(@Query() query: PaginationQueryDto) {
-    const page = query.page || 1;
-    const limit = query.limit || 20;
-    const skip = (page - 1) * limit;
-
-    const [logs, total] = await Promise.all([
-      this.auditLogModel
-        .find({})
-        .sort({ createdAt: -1 })
-        .skip(skip)
-        .limit(limit)
-        .exec(),
-      this.auditLogModel.countDocuments({}),
-    ]);
-
-    return {
-      data: logs.map((l) => l.toJSON()),
-      meta: buildPaginationMeta(page, limit, total),
-    };
-  }
-
+  // ==================== DESTINATIONS CRUD ====================
   @Get('destinations')
   @ResponseMessage('Admin destinations retrieved successfully')
   @ApiOperation({ summary: 'List all destinations including inactive (Admin only)' })
@@ -292,6 +552,7 @@ export class AdminController {
     return res;
   }
 
+  // ==================== PLACES CRUD ====================
   @Get('places')
   @ResponseMessage('Admin places retrieved successfully')
   @ApiOperation({ summary: 'List all places including inactive (Admin only)' })
@@ -334,5 +595,390 @@ export class AdminController {
     const res = await this.placesService.remove(id);
     await this.logAdminAction(adminId, 'PLACE_DELETED', 'PLACE', id, res);
     return res;
+  }
+
+  // ==================== TRIPS, ITINERARY, NOTES & EXPENSES CRUD ====================
+  @Get('trips')
+  @ResponseMessage('Admin trips retrieved successfully')
+  @ApiOperation({ summary: 'List all trips across the platform (Admin only)' })
+  async listTrips(@Query() query: PaginationQueryDto) {
+    const page = query.page || 1;
+    const limit = query.limit || 20;
+    const skip = (page - 1) * limit;
+
+    const [trips, total] = await Promise.all([
+      this.tripModel
+        .find({ deletedAt: null })
+        .sort({ createdAt: -1 })
+        .skip(skip)
+        .limit(limit)
+        .exec(),
+      this.tripModel.countDocuments({ deletedAt: null }),
+    ]);
+
+    return {
+      data: trips.map((t) => t.toJSON()),
+      meta: buildPaginationMeta(page, limit, total),
+    };
+  }
+
+  @Post('trips')
+  @ResponseMessage('Trip created by admin')
+  @ApiOperation({ summary: 'Create a trip for a user (Admin only)' })
+  async createTrip(
+    @CurrentUser('id') adminId: string,
+    @Body() dto: AdminCreateTripDto,
+  ) {
+    const trip = await this.tripModel.create({
+      ownerId: dto.ownerId,
+      destinationId: dto.destinationId,
+      name: dto.name.trim(),
+      startDate: dto.startDate,
+      endDate: dto.endDate,
+      budgetAmount: dto.budgetAmount ?? 0,
+      budgetCurrency: (dto.budgetCurrency || 'USD').toUpperCase(),
+      travelersCount: dto.travelersCount ?? 1,
+      status: dto.status || TripStatus.PLANNING,
+    });
+
+    await this.tripMemberModel.create({
+      tripId: trip._id,
+      userId: dto.ownerId,
+      role: TripRole.OWNER,
+      invitationStatus: InvitationStatus.ACCEPTED,
+      canInvite: true,
+    });
+
+    await this.logAdminAction(adminId, 'TRIP_CREATED', 'TRIP', trip._id);
+    return trip.toJSON();
+  }
+
+  @Get('trips/:id/details')
+  @ResponseMessage('Admin trip details retrieved')
+  @ApiOperation({ summary: 'Get trip with itinerary, notes, and expenses (Admin only)' })
+  async getTripDetails(@Param('id') tripId: string) {
+    const trip = await this.tripModel
+      .findOne({ _id: tripId, deletedAt: null })
+      .exec();
+    if (!trip) throw new NotFoundException('Trip not found');
+
+    const [days, items, notes, expenses, members] = await Promise.all([
+      this.dayModel.find({ tripId }).sort({ dayNumber: 1 }).exec(),
+      this.itemModel.find({ tripId }).sort({ displayOrder: 1 }).exec(),
+      this.noteModel.find({ tripId }).sort({ createdAt: -1 }).exec(),
+      this.expenseModel.find({ tripId }).sort({ expenseDate: -1 }).exec(),
+      this.tripMemberModel.find({ tripId }).exec(),
+    ]);
+
+    return {
+      trip: trip.toJSON(),
+      days: days.map((d) => d.toJSON()),
+      items: items.map((i) => i.toJSON()),
+      notes: notes.map((n) => n.toJSON()),
+      expenses: expenses.map((e) => e.toJSON()),
+      members: members.map((m) => m.toJSON()),
+    };
+  }
+
+  @Put('trips/:id')
+  @ResponseMessage('Trip updated by admin')
+  @ApiOperation({ summary: 'Update any trip (Admin only)' })
+  async updateTrip(
+    @CurrentUser('id') adminId: string,
+    @Param('id') id: string,
+    @Body() dto: AdminUpdateTripDto,
+  ) {
+    const update: Record<string, any> = { ...dto };
+    if (update.budgetCurrency) {
+      update.budgetCurrency = update.budgetCurrency.toUpperCase();
+    }
+    const trip = await this.tripModel
+      .findOneAndUpdate({ _id: id, deletedAt: null }, update, { new: true })
+      .exec();
+    if (!trip) throw new NotFoundException('Trip not found');
+
+    await this.logAdminAction(adminId, 'TRIP_UPDATED', 'TRIP', id, dto);
+    return trip.toJSON();
+  }
+
+  @Delete('trips/:id')
+  @ResponseMessage('Trip deleted by admin')
+  @ApiOperation({ summary: 'Soft-delete any trip (Admin only)' })
+  async deleteTrip(
+    @CurrentUser('id') adminId: string,
+    @Param('id') id: string,
+  ) {
+    const trip = await this.tripModel
+      .findOneAndUpdate(
+        { _id: id, deletedAt: null },
+        { deletedAt: new Date() },
+        { new: true },
+      )
+      .exec();
+    if (!trip) throw new NotFoundException('Trip not found');
+
+    await this.logAdminAction(adminId, 'TRIP_DELETED', 'TRIP', id);
+    return { id, deleted: true };
+  }
+
+  @Post('trips/:id/itinerary/days')
+  @ResponseMessage('Itinerary day added by admin')
+  async addTripDay(
+    @Param('id') tripId: string,
+    @Body() body: { dayNumber: number; title: string; date?: string },
+  ) {
+    const day = await this.dayModel.create({
+      tripId,
+      dayNumber: Number(body.dayNumber),
+      title: body.title,
+      date: body.date || null,
+    });
+    return day.toJSON();
+  }
+
+  @Delete('trips/:id/itinerary/days/:dayId')
+  @ResponseMessage('Itinerary day deleted by admin')
+  async deleteTripDay(
+    @Param('id') tripId: string,
+    @Param('dayId') dayId: string,
+  ) {
+    await this.dayModel.deleteOne({ _id: dayId, tripId });
+    await this.itemModel.deleteMany({ itineraryDayId: dayId, tripId });
+    return { id: dayId, deleted: true };
+  }
+
+  @Post('trips/:id/itinerary/items')
+  @ResponseMessage('Itinerary item added by admin')
+  async addTripItem(
+    @Param('id') tripId: string,
+    @Body()
+    body: {
+      dayId: string;
+      name: string;
+      type?: ItineraryItemType;
+      startTime?: string;
+      endTime?: string;
+    },
+  ) {
+    const item = await this.itemModel.create({
+      tripId,
+      itineraryDayId: body.dayId,
+      name: body.name,
+      type: body.type || ItineraryItemType.ACTIVITY,
+      startTime: body.startTime || null,
+      endTime: body.endTime || null,
+    });
+    return item.toJSON();
+  }
+
+  @Delete('trips/:id/itinerary/items/:itemId')
+  @ResponseMessage('Itinerary item deleted by admin')
+  async deleteTripItem(
+    @Param('id') tripId: string,
+    @Param('itemId') itemId: string,
+  ) {
+    await this.itemModel.deleteOne({ _id: itemId, tripId });
+    return { id: itemId, deleted: true };
+  }
+
+  @Post('trips/:id/notes')
+  @ResponseMessage('Note added by admin')
+  async addTripNote(
+    @CurrentUser('id') adminId: string,
+    @Param('id') tripId: string,
+    @Body() body: { title: string; content: string; visibility?: NoteVisibility },
+  ) {
+    const note = await this.noteModel.create({
+      tripId,
+      authorId: adminId,
+      title: body.title,
+      content: body.content,
+      visibility: body.visibility || NoteVisibility.SHARED,
+    });
+    return note.toJSON();
+  }
+
+  @Delete('trips/:id/notes/:noteId')
+  @ResponseMessage('Note deleted by admin')
+  async deleteTripNote(
+    @Param('id') tripId: string,
+    @Param('noteId') noteId: string,
+  ) {
+    await this.noteModel.deleteOne({ _id: noteId, tripId });
+    return { id: noteId, deleted: true };
+  }
+
+  @Post('trips/:id/expenses')
+  @ResponseMessage('Expense added by admin')
+  async addTripExpense(
+    @CurrentUser('id') adminId: string,
+    @Param('id') tripId: string,
+    @Body()
+    body: {
+      title: string;
+      category: ExpenseCategory;
+      amount: number;
+      currency: string;
+      expenseDate: string;
+    },
+  ) {
+    const expense = await this.expenseModel.create({
+      tripId,
+      title: body.title,
+      category: body.category || ExpenseCategory.OTHER,
+      amount: Number(body.amount),
+      currency: (body.currency || 'USD').toUpperCase(),
+      expenseDate: body.expenseDate,
+      paidBy: adminId,
+      createdBy: adminId,
+    });
+    return expense.toJSON();
+  }
+
+  @Delete('trips/:id/expenses/:expenseId')
+  @ResponseMessage('Expense deleted by admin')
+  async deleteTripExpense(
+    @Param('id') tripId: string,
+    @Param('expenseId') expenseId: string,
+  ) {
+    await this.expenseModel.deleteOne({ _id: expenseId, tripId });
+    return { id: expenseId, deleted: true };
+  }
+
+  // ==================== NOTIFICATIONS CRUD ====================
+  @Get('notifications')
+  @ResponseMessage('Notifications retrieved')
+  @ApiOperation({ summary: 'List all platform notifications (Admin only)' })
+  async listNotifications(@Query() query: PaginationQueryDto) {
+    const page = query.page || 1;
+    const limit = query.limit || 20;
+    const skip = (page - 1) * limit;
+
+    const [items, total] = await Promise.all([
+      this.notificationModel
+        .find({})
+        .sort({ createdAt: -1 })
+        .skip(skip)
+        .limit(limit)
+        .exec(),
+      this.notificationModel.countDocuments({}),
+    ]);
+
+    return {
+      data: items.map((n) => n.toJSON()),
+      meta: buildPaginationMeta(page, limit, total),
+    };
+  }
+
+  @Post('notifications')
+  @ResponseMessage('Notification sent successfully')
+  @ApiOperation({ summary: 'Send notification to a user or broadcast to all active users' })
+  async sendNotification(
+    @CurrentUser('id') adminId: string,
+    @Body() dto: AdminCreateNotificationDto,
+  ) {
+    if (dto.userId) {
+      const created = await this.notificationModel.create({
+        userId: dto.userId,
+        type: dto.type || NotificationType.TRIP_REMINDER,
+        title: dto.title,
+        message: dto.message,
+      });
+      await this.logAdminAction(
+        adminId,
+        'NOTIFICATION_SENT',
+        'NOTIFICATION',
+        created._id,
+      );
+      return { sentCount: 1, notification: created.toJSON() };
+    }
+
+    const activeUsers = await this.userModel
+      .find({ accountStatus: AccountStatus.ACTIVE })
+      .select('_id')
+      .exec();
+
+    const docs = activeUsers.map((u) => ({
+      userId: u._id,
+      type: dto.type || NotificationType.TRIP_REMINDER,
+      title: dto.title,
+      message: dto.message,
+    }));
+
+    if (docs.length > 0) {
+      await this.notificationModel.insertMany(docs);
+    }
+    await this.logAdminAction(
+      adminId,
+      'NOTIFICATION_BROADCAST',
+      'NOTIFICATION',
+      'ALL',
+      { sentCount: docs.length },
+    );
+
+    return { sentCount: docs.length };
+  }
+
+  @Delete('notifications/:id')
+  @ResponseMessage('Notification deleted')
+  async deleteNotification(@Param('id') id: string) {
+    await this.notificationModel.deleteOne({ _id: id });
+    return { id, deleted: true };
+  }
+
+  // ==================== AI JOBS & AUDIT LOGS ====================
+  @Get('ai-jobs')
+  @ResponseMessage('AI jobs retrieved')
+  @ApiOperation({ summary: 'List all AI itinerary generation jobs (Admin only)' })
+  async listAiJobs(@Query() query: PaginationQueryDto) {
+    const page = query.page || 1;
+    const limit = query.limit || 20;
+    const skip = (page - 1) * limit;
+
+    const [jobs, total] = await Promise.all([
+      this.aiJobModel
+        .find({})
+        .sort({ createdAt: -1 })
+        .skip(skip)
+        .limit(limit)
+        .exec(),
+      this.aiJobModel.countDocuments({}),
+    ]);
+
+    return {
+      data: jobs.map((j) => j.toJSON()),
+      meta: buildPaginationMeta(page, limit, total),
+    };
+  }
+
+  @Delete('ai-jobs/:id')
+  @ResponseMessage('AI job deleted')
+  async deleteAiJob(@Param('id') id: string) {
+    await this.aiJobModel.deleteOne({ _id: id });
+    return { id, deleted: true };
+  }
+
+  @Get('audit-logs')
+  @ResponseMessage('Audit logs retrieved successfully')
+  @ApiOperation({ summary: 'List administrative and security audit logs (Admin only)' })
+  async listAuditLogs(@Query() query: PaginationQueryDto) {
+    const page = query.page || 1;
+    const limit = query.limit || 20;
+    const skip = (page - 1) * limit;
+
+    const [logs, total] = await Promise.all([
+      this.auditLogModel
+        .find({})
+        .sort({ createdAt: -1 })
+        .skip(skip)
+        .limit(limit)
+        .exec(),
+      this.auditLogModel.countDocuments({}),
+    ]);
+
+    return {
+      data: logs.map((l) => l.toJSON()),
+      meta: buildPaginationMeta(page, limit, total),
+    };
   }
 }
