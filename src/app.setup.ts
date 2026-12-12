@@ -1,8 +1,23 @@
 import { ValidationPipe } from '@nestjs/common';
 import { NestExpressApplication } from '@nestjs/platform-express';
 import { DocumentBuilder, SwaggerModule } from '@nestjs/swagger';
+import * as fs from 'fs';
 import helmet from 'helmet';
 import * as path from 'path';
+
+function resolveAdminDir(): string {
+  const candidates = [
+    path.join(process.cwd(), 'public', 'admin'),
+    path.join(__dirname, '..', 'public', 'admin'),
+    path.join(__dirname, '..', '..', 'public', 'admin'),
+  ];
+  for (const dir of candidates) {
+    if (fs.existsSync(path.join(dir, 'index.html'))) {
+      return dir;
+    }
+  }
+  return candidates[0];
+}
 
 export function configureApp(app: NestExpressApplication) {
   app.use(
@@ -15,11 +30,20 @@ export function configureApp(app: NestExpressApplication) {
     credentials: true,
   });
 
+  const adminDir = resolveAdminDir();
+  const httpAdapter = app.getHttpAdapter().getInstance();
+  httpAdapter.get(['/admin', '/admin/'], (_req: any, res: any) => {
+    res.sendFile(path.join(adminDir, 'index.html'));
+  });
+  httpAdapter.get('/admin/styles.css', (_req: any, res: any) => {
+    res.sendFile(path.join(adminDir, 'styles.css'));
+  });
+  httpAdapter.get('/admin/admin.js', (_req: any, res: any) => {
+    res.sendFile(path.join(adminDir, 'admin.js'));
+  });
+
   app.useStaticAssets(path.join(process.cwd(), 'uploads'), {
     prefix: '/uploads/',
-  });
-  app.useStaticAssets(path.join(process.cwd(), 'public', 'admin'), {
-    prefix: '/admin/',
   });
 
   app.setGlobalPrefix('api/v1');
