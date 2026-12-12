@@ -44,6 +44,12 @@ export class UpdateUserStatusDto {
   accountStatus: AccountStatus;
 }
 
+export class UpdateUserRoleDto {
+  @ApiProperty({ enum: UserRole, example: UserRole.ADMIN })
+  @IsEnum(UserRole)
+  role: UserRole;
+}
+
 @ApiTags('Admin')
 @ApiBearerAuth('access-token')
 @Roles(UserRole.ADMIN)
@@ -156,6 +162,74 @@ export class AdminController {
       accountStatus: dto.accountStatus,
     });
     return user.toJSON();
+  }
+
+  @Patch('users/:id/role')
+  @ResponseMessage('User role updated successfully')
+  @ApiOperation({ summary: 'Promote or demote a user role (Admin only)' })
+  async updateUserRole(
+    @CurrentUser('id') adminId: string,
+    @Param('id') id: string,
+    @Body() dto: UpdateUserRoleDto,
+  ) {
+    const user = await this.userModel
+      .findByIdAndUpdate(id, { role: dto.role }, { new: true })
+      .select('-passwordHash')
+      .exec();
+    if (!user) throw new NotFoundException('User not found');
+
+    await this.logAdminAction(adminId, 'USER_ROLE_UPDATED', 'USER', id, {
+      role: dto.role,
+    });
+    return user.toJSON();
+  }
+
+  @Get('trips')
+  @ResponseMessage('Admin trips retrieved successfully')
+  @ApiOperation({ summary: 'List all trips across the platform (Admin only)' })
+  async listTrips(@Query() query: PaginationQueryDto) {
+    const page = query.page || 1;
+    const limit = query.limit || 20;
+    const skip = (page - 1) * limit;
+
+    const [trips, total] = await Promise.all([
+      this.tripModel
+        .find({ deletedAt: null })
+        .sort({ createdAt: -1 })
+        .skip(skip)
+        .limit(limit)
+        .exec(),
+      this.tripModel.countDocuments({ deletedAt: null }),
+    ]);
+
+    return {
+      data: trips.map((t) => t.toJSON()),
+      meta: buildPaginationMeta(page, limit, total),
+    };
+  }
+
+  @Get('audit-logs')
+  @ResponseMessage('Audit logs retrieved successfully')
+  @ApiOperation({ summary: 'List administrative and security audit logs (Admin only)' })
+  async listAuditLogs(@Query() query: PaginationQueryDto) {
+    const page = query.page || 1;
+    const limit = query.limit || 20;
+    const skip = (page - 1) * limit;
+
+    const [logs, total] = await Promise.all([
+      this.auditLogModel
+        .find({})
+        .sort({ createdAt: -1 })
+        .skip(skip)
+        .limit(limit)
+        .exec(),
+      this.auditLogModel.countDocuments({}),
+    ]);
+
+    return {
+      data: logs.map((l) => l.toJSON()),
+      meta: buildPaginationMeta(page, limit, total),
+    };
   }
 
   @Get('destinations')
