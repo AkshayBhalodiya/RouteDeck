@@ -17,11 +17,28 @@ function escapeHtml(val) {
     .replace(/'/g, '&#39;');
 }
 
-function showToast(msg) {
+function showToast(msg, isError = false) {
   const el = $('toast');
   el.textContent = msg;
-  el.classList.remove('hidden');
-  setTimeout(() => el.classList.add('hidden'), 3000);
+  el.classList.remove('hidden', 'toast-success', 'toast-error');
+  el.classList.add(isError ? 'toast-error' : 'toast-success');
+  setTimeout(() => el.classList.add('hidden'), 3200);
+}
+
+function slugify(text) {
+  return String(text || '')
+    .toLowerCase()
+    .trim()
+    .replace(/[^a-z0-9]+/g, '-')
+    .replace(/^-+|-+$/g, '');
+}
+
+function toggleMobileSidebar(forceClose = false) {
+  const sidebar = $('sidebar');
+  const backdrop = $('sidebar-backdrop');
+  const open = forceClose ? false : !sidebar.classList.contains('open');
+  sidebar.classList.toggle('open', open);
+  backdrop.classList.toggle('hidden', !open);
 }
 
 async function api(path, options = {}) {
@@ -48,6 +65,7 @@ async function api(path, options = {}) {
 }
 
 function switchTab(tabName) {
+  toggleMobileSidebar(true);
   document.querySelectorAll('.nav-btn').forEach((btn) => {
     btn.classList.toggle('active', btn.dataset.tab === tabName);
   });
@@ -78,12 +96,14 @@ async function initSession() {
     }
     $('admin-email-label').textContent = me.data.email;
     $('login-view').classList.add('hidden');
+    $('mobile-topbar').classList.remove('hidden');
     $('app-view').classList.remove('hidden');
     switchTab('dashboard');
   } catch {
     accessToken = '';
     localStorage.removeItem('rd_admin_token');
     $('login-view').classList.remove('hidden');
+    $('mobile-topbar').classList.add('hidden');
     $('app-view').classList.add('hidden');
   }
 }
@@ -117,13 +137,18 @@ async function loadDashboard() {
   }
 }
 
-async function loadDestinations() {
-  try {
-    const res = await api('/admin/destinations?limit=100');
-    destinationsCache = res.data;
-    $('destinations-body').innerHTML = res.data
-      .map(
-        (d) => `
+function renderDestinations() {
+  const q = ($('filter-destinations')?.value || '').toLowerCase();
+  const rows = destinationsCache.filter(
+    (d) =>
+      d.name.toLowerCase().includes(q) ||
+      d.countryCode.toLowerCase().includes(q) ||
+      d.slug.toLowerCase().includes(q),
+  );
+  $('destinations-body').innerHTML = rows.length
+    ? rows
+        .map(
+          (d) => `
       <tr>
         <td><strong>${escapeHtml(d.name)}</strong><br/><small style="color:var(--muted)">${escapeHtml(d.slug)}</small></td>
         <td>${escapeHtml(d.type)}</td>
@@ -136,26 +161,34 @@ async function loadDestinations() {
           <button class="btn btn-danger btn-sm" data-del-dest="${escapeHtml(d.id)}">Delete</button>
         </td>
       </tr>`,
-      )
-      .join('');
+        )
+        .join('')
+    : '<tr><td colspan="7" class="empty-state">No destinations found.</td></tr>';
+}
+
+async function loadDestinations() {
+  try {
+    const res = await api('/admin/destinations?limit=100');
+    destinationsCache = res.data;
+    renderDestinations();
   } catch (err) {
-    showToast(err.message);
+    showToast(err.message, true);
   }
 }
 
-async function loadPlaces() {
-  try {
-    if (destinationsCache.length === 0) {
-      const destRes = await api('/admin/destinations?limit=100');
-      destinationsCache = destRes.data;
-    }
-    const res = await api('/admin/places?limit=100');
-    placesCache = res.data;
-    const destMap = new Map(destinationsCache.map((d) => [d.id, d.name]));
-
-    $('places-body').innerHTML = res.data
-      .map(
-        (p) => `
+function renderPlaces() {
+  const q = ($('filter-places')?.value || '').toLowerCase();
+  const destMap = new Map(destinationsCache.map((d) => [d.id, d.name]));
+  const rows = placesCache.filter(
+    (p) =>
+      p.name.toLowerCase().includes(q) ||
+      p.category.toLowerCase().includes(q) ||
+      (destMap.get(p.destinationId) || '').toLowerCase().includes(q),
+  );
+  $('places-body').innerHTML = rows.length
+    ? rows
+        .map(
+          (p) => `
       <tr>
         <td><strong>${escapeHtml(p.name)}</strong><br/><small style="color:var(--muted)">${escapeHtml(p.slug)}</small></td>
         <td>${escapeHtml(p.category)}</td>
@@ -167,20 +200,37 @@ async function loadPlaces() {
           <button class="btn btn-danger btn-sm" data-del-place="${escapeHtml(p.id)}">Delete</button>
         </td>
       </tr>`,
-      )
-      .join('');
+        )
+        .join('')
+    : '<tr><td colspan="6" class="empty-state">No places found.</td></tr>';
+}
+
+async function loadPlaces() {
+  try {
+    if (destinationsCache.length === 0) {
+      const destRes = await api('/admin/destinations?limit=100');
+      destinationsCache = destRes.data;
+    }
+    const res = await api('/admin/places?limit=100');
+    placesCache = res.data;
+    renderPlaces();
   } catch (err) {
-    showToast(err.message);
+    showToast(err.message, true);
   }
 }
 
-async function loadUsers() {
-  try {
-    const res = await api('/admin/users?limit=100');
-    usersCache = res.data;
-    $('users-body').innerHTML = res.data
-      .map(
-        (u) => `
+function renderUsers() {
+  const q = ($('filter-users')?.value || '').toLowerCase();
+  const rows = usersCache.filter(
+    (u) =>
+      u.displayName.toLowerCase().includes(q) ||
+      u.email.toLowerCase().includes(q) ||
+      u.role.toLowerCase().includes(q),
+  );
+  $('users-body').innerHTML = rows.length
+    ? rows
+        .map(
+          (u) => `
       <tr>
         <td>${escapeHtml(u.displayName)}</td>
         <td>${escapeHtml(u.email)}</td>
@@ -196,20 +246,32 @@ async function loadUsers() {
           <button class="btn btn-danger btn-sm" data-del-user="${escapeHtml(u.id)}">Delete</button>
         </td>
       </tr>`,
-      )
-      .join('');
+        )
+        .join('')
+    : '<tr><td colspan="5" class="empty-state">No users found.</td></tr>';
+}
+
+async function loadUsers() {
+  try {
+    const res = await api('/admin/users?limit=100');
+    usersCache = res.data;
+    renderUsers();
   } catch (err) {
-    showToast(err.message);
+    showToast(err.message, true);
   }
 }
 
-async function loadTrips() {
-  try {
-    const res = await api('/admin/trips?limit=100');
-    tripsCache = res.data;
-    $('trips-body').innerHTML = res.data
-      .map(
-        (t) => `
+function renderTrips() {
+  const q = ($('filter-trips')?.value || '').toLowerCase();
+  const rows = tripsCache.filter(
+    (t) =>
+      t.name.toLowerCase().includes(q) ||
+      t.status.toLowerCase().includes(q),
+  );
+  $('trips-body').innerHTML = rows.length
+    ? rows
+        .map(
+          (t) => `
       <tr>
         <td><strong>${escapeHtml(t.name)}</strong></td>
         <td>${escapeHtml(t.startDate)} → ${escapeHtml(t.endDate)}</td>
@@ -222,10 +284,18 @@ async function loadTrips() {
           <button class="btn btn-danger btn-sm" data-del-trip="${escapeHtml(t.id)}">Delete</button>
         </td>
       </tr>`,
-      )
-      .join('');
+        )
+        .join('')
+    : '<tr><td colspan="6" class="empty-state">No trips found.</td></tr>';
+}
+
+async function loadTrips() {
+  try {
+    const res = await api('/admin/trips?limit=100');
+    tripsCache = res.data;
+    renderTrips();
   } catch (err) {
-    showToast(err.message);
+    showToast(err.message, true);
   }
 }
 
@@ -482,6 +552,20 @@ $('logout-btn').addEventListener('click', () => {
 
 document.querySelectorAll('.nav-btn').forEach((btn) => {
   btn.addEventListener('click', () => switchTab(btn.dataset.tab));
+});
+
+$('menu-toggle-btn').addEventListener('click', () => toggleMobileSidebar());
+$('sidebar-backdrop').addEventListener('click', () => toggleMobileSidebar(true));
+$('filter-destinations').addEventListener('input', renderDestinations);
+$('filter-places').addEventListener('input', renderPlaces);
+$('filter-users').addEventListener('input', renderUsers);
+$('filter-trips').addEventListener('input', renderTrips);
+
+$('dest-name').addEventListener('input', () => {
+  if (!$('dest-id').value) $('dest-slug').value = slugify($('dest-name').value);
+});
+$('place-name').addEventListener('input', () => {
+  if (!$('place-id').value) $('place-slug').value = slugify($('place-name').value);
 });
 
 $('refresh-dashboard-btn').addEventListener('click', loadDashboard);

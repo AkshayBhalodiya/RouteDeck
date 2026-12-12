@@ -30,9 +30,19 @@
     </div>
   </div>
 
+  <!-- Mobile Topbar -->
+  <header id="mobile-topbar" class="mobile-topbar hidden">
+    <div class="brand" style="margin-bottom:0;">
+      <span class="brand-badge">ADMIN</span>
+      <strong style="font-size:16px;">RouteDeck</strong>
+    </div>
+    <button id="menu-toggle-btn" class="hamburger-btn" aria-label="Toggle Menu">&#9776;</button>
+  </header>
+  <div id="sidebar-backdrop" class="sidebar-backdrop hidden"></div>
+
   <!-- Admin Dashboard Shell -->
   <div id="app-view" class="app-shell hidden">
-    <aside class="sidebar">
+    <aside id="sidebar" class="sidebar">
       <div>
         <div class="brand">
           <span class="brand-badge">ADMIN</span>
@@ -86,7 +96,10 @@
       <section id="tab-destinations" class="tab-panel hidden">
         <div class="page-header">
           <h2>Destinations</h2>
-          <button id="add-destination-btn" class="btn btn-primary">+ Add Destination</button>
+          <div class="toolbar">
+            <input id="filter-destinations" class="search-input" placeholder="Search destinations..." />
+            <button id="add-destination-btn" class="btn btn-primary">+ Add Destination</button>
+          </div>
         </div>
         <div class="card table-wrap">
           <table>
@@ -100,7 +113,10 @@
       <section id="tab-places" class="tab-panel hidden">
         <div class="page-header">
           <h2>Places & Attractions</h2>
-          <button id="add-place-btn" class="btn btn-primary">+ Add Place</button>
+          <div class="toolbar">
+            <input id="filter-places" class="search-input" placeholder="Search places..." />
+            <button id="add-place-btn" class="btn btn-primary">+ Add Place</button>
+          </div>
         </div>
         <div class="card table-wrap">
           <table>
@@ -114,7 +130,10 @@
       <section id="tab-users" class="tab-panel hidden">
         <div class="page-header">
           <h2>Users Management</h2>
-          <button id="add-user-btn" class="btn btn-primary">+ Create User</button>
+          <div class="toolbar">
+            <input id="filter-users" class="search-input" placeholder="Search users..." />
+            <button id="add-user-btn" class="btn btn-primary">+ Create User</button>
+          </div>
         </div>
         <div class="card table-wrap">
           <table>
@@ -128,7 +147,10 @@
       <section id="tab-trips" class="tab-panel hidden">
         <div class="page-header">
           <h2>Trips, Itinerary, Notes & Budget</h2>
-          <button id="add-trip-btn" class="btn btn-primary">+ Create Trip</button>
+          <div class="toolbar">
+            <input id="filter-trips" class="search-input" placeholder="Search trips..." />
+            <button id="add-trip-btn" class="btn btn-primary">+ Create Trip</button>
+          </div>
         </div>
         <div class="card table-wrap">
           <table>
