@@ -1,0 +1,365 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>RouteDeck Admin Panel</title>
+  <link rel="stylesheet" href="/admin/styles.css" />
+</head>
+<body>
+  <!-- Login Screen -->
+  <div id="login-view" class="login-wrapper">
+    <div class="login-card">
+      <div class="brand">
+        <span class="brand-badge">ADMIN</span>
+        <h1>RouteDeck</h1>
+      </div>
+      <p class="subtitle">Sign in with your administrator account to manage destinations, places, users, and trips.</p>
+      <form id="login-form">
+        <div class="form-group">
+          <label for="login-email">Email</label>
+          <input id="login-email" type="email" value="admin@routedeck.com" required />
+        </div>
+        <div class="form-group">
+          <label for="login-password">Password</label>
+          <input id="login-password" type="password" placeholder="Enter admin password" required />
+        </div>
+        <button type="submit" class="btn btn-primary btn-full">Sign In</button>
+        <p id="login-error" class="error-text hidden"></p>
+      </form>
+    </div>
+  </div>
+
+  <!-- Admin Dashboard Shell -->
+  <div id="app-view" class="app-shell hidden">
+    <aside class="sidebar">
+      <div>
+        <div class="brand">
+          <span class="brand-badge">ADMIN</span>
+          <h2 style="font-size: 18px;">RouteDeck</h2>
+        </div>
+        <nav class="nav-list">
+          <button class="nav-btn active" data-tab="dashboard">Dashboard</button>
+          <button class="nav-btn" data-tab="destinations">Destinations</button>
+          <button class="nav-btn" data-tab="places">Places & Attractions</button>
+          <button class="nav-btn" data-tab="users">Users</button>
+          <button class="nav-btn" data-tab="trips">Trips</button>
+          <button class="nav-btn" data-tab="audit">Audit Logs</button>
+        </nav>
+      </div>
+      <div class="sidebar-footer">
+        <div id="admin-email-label" class="admin-email"></div>
+        <a href="/api/docs" target="_blank" class="btn btn-secondary btn-full btn-sm" style="margin-bottom: 8px; text-decoration: none;">Open Swagger Docs</a>
+        <button id="logout-btn" class="btn btn-danger btn-full btn-sm">Logout</button>
+      </div>
+    </aside>
+
+    <main class="main-content">
+      <!-- Dashboard Tab -->
+      <section id="tab-dashboard" class="tab-panel">
+        <div class="page-header">
+          <h2>Dashboard Overview</h2>
+          <button id="refresh-dashboard-btn" class="btn btn-secondary btn-sm">Refresh</button>
+        </div>
+        <div class="stats-grid">
+          <div class="stat-card">
+            <div class="stat-label">Total Users</div>
+            <div id="stat-users" class="stat-value">0</div>
+          </div>
+          <div class="stat-card">
+            <div class="stat-label">Destinations</div>
+            <div id="stat-destinations" class="stat-value">0</div>
+          </div>
+          <div class="stat-card">
+            <div class="stat-label">Places</div>
+            <div id="stat-places" class="stat-value">0</div>
+          </div>
+          <div class="stat-card">
+            <div class="stat-label">Active Trips</div>
+            <div id="stat-trips" class="stat-value">0</div>
+          </div>
+        </div>
+        <div class="card">
+          <h3 style="margin-bottom: 14px; font-size: 16px;">Recent Audit Activity</h3>
+          <div class="table-wrap">
+            <table>
+              <thead>
+                <tr>
+                  <th>Action</th>
+                  <th>Target</th>
+                  <th>Actor ID</th>
+                  <th>Time</th>
+                </tr>
+              </thead>
+              <tbody id="dashboard-audit-body"></tbody>
+            </table>
+          </div>
+        </div>
+      </section>
+
+      <!-- Destinations Tab -->
+      <section id="tab-destinations" class="tab-panel hidden">
+        <div class="page-header">
+          <h2>Destinations</h2>
+          <button id="add-destination-btn" class="btn btn-primary">+ Add Destination</button>
+        </div>
+        <div class="card table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th>Name</th>
+                <th>Type</th>
+                <th>Country</th>
+                <th>Currency</th>
+                <th>Featured</th>
+                <th>Status</th>
+                <th>Actions</th>
+              </tr>
+            </thead>
+            <tbody id="destinations-body"></tbody>
+          </table>
+        </div>
+      </section>
+
+      <!-- Places Tab -->
+      <section id="tab-places" class="tab-panel hidden">
+        <div class="page-header">
+          <h2>Places & Attractions</h2>
+          <button id="add-place-btn" class="btn btn-primary">+ Add Place</button>
+        </div>
+        <div class="card table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th>Name</th>
+                <th>Category</th>
+                <th>Destination ID</th>
+                <th>Rating</th>
+                <th>Status</th>
+                <th>Actions</th>
+              </tr>
+            </thead>
+            <tbody id="places-body"></tbody>
+          </table>
+        </div>
+      </section>
+
+      <!-- Users Tab -->
+      <section id="tab-users" class="tab-panel hidden">
+        <div class="page-header">
+          <h2>Users Management</h2>
+        </div>
+        <div class="card table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th>Name</th>
+                <th>Email</th>
+                <th>Role</th>
+                <th>Status</th>
+                <th>Actions</th>
+              </tr>
+            </thead>
+            <tbody id="users-body"></tbody>
+          </table>
+        </div>
+      </section>
+
+      <!-- Trips Tab -->
+      <section id="tab-trips" class="tab-panel hidden">
+        <div class="page-header">
+          <h2>Platform Trips</h2>
+        </div>
+        <div class="card table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th>Trip Name</th>
+                <th>Dates</th>
+                <th>Budget</th>
+                <th>Travelers</th>
+                <th>Status</th>
+              </tr>
+            </thead>
+            <tbody id="trips-body"></tbody>
+          </table>
+        </div>
+      </section>
+
+      <!-- Audit Logs Tab -->
+      <section id="tab-audit" class="tab-panel hidden">
+        <div class="page-header">
+          <h2>Audit Logs</h2>
+        </div>
+        <div class="card table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th>Action</th>
+                <th>Target Type</th>
+                <th>Target ID</th>
+                <th>Actor ID</th>
+                <th>Timestamp</th>
+              </tr>
+            </thead>
+            <tbody id="audit-body"></tbody>
+          </table>
+        </div>
+      </section>
+    </main>
+  </div>
+
+  <!-- Destination Modal -->
+  <div id="destination-modal" class="modal-backdrop hidden">
+    <div class="modal">
+      <div class="modal-header">
+        <h3 id="dest-modal-title">Add Destination</h3>
+        <button id="close-dest-modal" class="btn btn-secondary btn-sm">Close</button>
+      </div>
+      <form id="destination-form">
+        <input type="hidden" id="dest-id" />
+        <div class="form-row">
+          <div class="form-group">
+            <label for="dest-name">Name</label>
+            <input id="dest-name" required placeholder="Goa" />
+          </div>
+          <div class="form-group">
+            <label for="dest-slug">Slug</label>
+            <input id="dest-slug" required placeholder="goa" />
+          </div>
+        </div>
+        <div class="form-row">
+          <div class="form-group">
+            <label for="dest-type">Type</label>
+            <select id="dest-type">
+              <option value="CITY">CITY</option>
+              <option value="STATE">STATE</option>
+              <option value="COUNTRY">COUNTRY</option>
+              <option value="ISLAND">ISLAND</option>
+              <option value="TOURIST_REGION">TOURIST_REGION</option>
+            </select>
+          </div>
+          <div class="form-group">
+            <label for="dest-country">Country Code (2-letter)</label>
+            <input id="dest-country" maxlength="2" required placeholder="IN" />
+          </div>
+        </div>
+        <div class="form-row">
+          <div class="form-group">
+            <label for="dest-lat">Latitude</label>
+            <input id="dest-lat" type="number" step="any" required placeholder="15.2993" />
+          </div>
+          <div class="form-group">
+            <label for="dest-lon">Longitude</label>
+            <input id="dest-lon" type="number" step="any" required placeholder="74.1240" />
+          </div>
+        </div>
+        <div class="form-row">
+          <div class="form-group">
+            <label for="dest-tz">Timezone (IANA)</label>
+            <input id="dest-tz" required placeholder="Asia/Kolkata" />
+          </div>
+          <div class="form-group">
+            <label for="dest-currency">Currency (3-letter)</label>
+            <input id="dest-currency" maxlength="3" required placeholder="INR" />
+          </div>
+        </div>
+        <div class="form-group">
+          <label for="dest-image">Image URL</label>
+          <input id="dest-image" placeholder="https://..." />
+        </div>
+        <div class="form-group">
+          <label for="dest-desc">Description</label>
+          <textarea id="dest-desc" rows="2"></textarea>
+        </div>
+        <div class="form-row">
+          <div class="form-group">
+            <label for="dest-featured">Featured</label>
+            <select id="dest-featured">
+              <option value="true">Yes</option>
+              <option value="false">No</option>
+            </select>
+          </div>
+          <div class="form-group">
+            <label for="dest-status">Status</label>
+            <select id="dest-status">
+              <option value="ACTIVE">ACTIVE</option>
+              <option value="INACTIVE">INACTIVE</option>
+            </select>
+          </div>
+        </div>
+        <button type="submit" class="btn btn-primary btn-full">Save Destination</button>
+      </form>
+    </div>
+  </div>
+
+  <!-- Place Modal -->
+  <div id="place-modal" class="modal-backdrop hidden">
+    <div class="modal">
+      <div class="modal-header">
+        <h3 id="place-modal-title">Add Place</h3>
+        <button id="close-place-modal" class="btn btn-secondary btn-sm">Close</button>
+      </div>
+      <form id="place-form">
+        <input type="hidden" id="place-id" />
+        <div class="form-group">
+          <label for="place-dest">Destination</label>
+          <select id="place-dest" required></select>
+        </div>
+        <div class="form-row">
+          <div class="form-group">
+            <label for="place-name">Name</label>
+            <input id="place-name" required placeholder="Baga Beach" />
+          </div>
+          <div class="form-group">
+            <label for="place-slug">Slug</label>
+            <input id="place-slug" required placeholder="baga-beach" />
+          </div>
+        </div>
+        <div class="form-row">
+          <div class="form-group">
+            <label for="place-category">Category</label>
+            <select id="place-category">
+              <option value="TOURIST_ATTRACTION">TOURIST_ATTRACTION</option>
+              <option value="BEACH">BEACH</option>
+              <option value="HISTORICAL_PLACE">HISTORICAL_PLACE</option>
+              <option value="MUSEUM">MUSEUM</option>
+              <option value="RESTAURANT">RESTAURANT</option>
+              <option value="CAFE">CAFE</option>
+              <option value="SHOPPING">SHOPPING</option>
+              <option value="ADVENTURE_ACTIVITY">ADVENTURE_ACTIVITY</option>
+              <option value="NATURE_PARK">NATURE_PARK</option>
+              <option value="RELIGIOUS_PLACE">RELIGIOUS_PLACE</option>
+              <option value="ENTERTAINMENT">ENTERTAINMENT</option>
+              <option value="OTHER">OTHER</option>
+            </select>
+          </div>
+          <div class="form-group">
+            <label for="place-rating">Rating (0 - 5)</label>
+            <input id="place-rating" type="number" step="0.1" min="0" max="5" value="4.5" />
+          </div>
+        </div>
+        <div class="form-row">
+          <div class="form-group">
+            <label for="place-lat">Latitude</label>
+            <input id="place-lat" type="number" step="any" required placeholder="15.5553" />
+          </div>
+          <div class="form-group">
+            <label for="place-lon">Longitude</label>
+            <input id="place-lon" type="number" step="any" required placeholder="73.7517" />
+          </div>
+        </div>
+        <div class="form-group">
+          <label for="place-desc">Description</label>
+          <textarea id="place-desc" rows="2"></textarea>
+        </div>
+        <button type="submit" class="btn btn-primary btn-full">Save Place</button>
+      </form>
+    </div>
+  </div>
+
+  <div id="toast" class="toast hidden"></div>
+
+  <script src="/admin/admin.js"></script>
+</body>
+</html>

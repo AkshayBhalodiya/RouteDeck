@@ -23,6 +23,9 @@ async function bootstrap() {
   app.useStaticAssets(path.join(process.cwd(), 'uploads'), {
     prefix: '/uploads/',
   });
+  app.useStaticAssets(path.join(process.cwd(), 'public', 'admin'), {
+    prefix: '/admin/',
+  });
 
   app.setGlobalPrefix('api/v1');
 
