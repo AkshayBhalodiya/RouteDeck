@@ -1,0 +1,132 @@
+export enum UserRole {
+  USER = 'USER',
+  ADMIN = 'ADMIN',
+}
+
+export enum AccountStatus {
+  ACTIVE = 'ACTIVE',
+  DISABLED = 'DISABLED',
+  DELETED = 'DELETED',
+}
+
+export enum AuthProvider {
+  LOCAL = 'LOCAL',
+  GOOGLE = 'GOOGLE',
+  APPLE = 'APPLE',
+}
+
+export enum DestinationType {
+  COUNTRY = 'COUNTRY',
+  STATE = 'STATE',
+  CITY = 'CITY',
+  ISLAND = 'ISLAND',
+  TOURIST_REGION = 'TOURIST_REGION',
+}
+
+export enum EntityStatus {
+  ACTIVE = 'ACTIVE',
+  INACTIVE = 'INACTIVE',
+}
+
+export enum PlaceCategory {
+  TOURIST_ATTRACTION = 'TOURIST_ATTRACTION',
+  HISTORICAL_PLACE = 'HISTORICAL_PLACE',
+  MUSEUM = 'MUSEUM',
+  RESTAURANT = 'RESTAURANT',
+  CAFE = 'CAFE',
+  SHOPPING = 'SHOPPING',
+  ADVENTURE_ACTIVITY = 'ADVENTURE_ACTIVITY',
+  BEACH = 'BEACH',
+  NATURE_PARK = 'NATURE_PARK',
+  RELIGIOUS_PLACE = 'RELIGIOUS_PLACE',
+  ENTERTAINMENT = 'ENTERTAINMENT',
+  OTHER = 'OTHER',
+}
+
+export enum TripStatus {
+  DRAFT = 'DRAFT',
+  PLANNING = 'PLANNING',
+  UPCOMING = 'UPCOMING',
+  ONGOING = 'ONGOING',
+  COMPLETED = 'COMPLETED',
+  CANCELLED = 'CANCELLED',
+  ARCHIVED = 'ARCHIVED',
+}
+
+export enum TripRole {
+  OWNER = 'OWNER',
+  EDITOR = 'EDITOR',
+  VIEWER = 'VIEWER',
+}
+
+export enum InvitationStatus {
+  PENDING = 'PENDING',
+  ACCEPTED = 'ACCEPTED',
+  REJECTED = 'REJECTED',
+  EXPIRED = 'EXPIRED',
+}
+
+export enum ItineraryItemType {
+  PLACE = 'PLACE',
+  RESTAURANT = 'RESTAURANT',
+  ACTIVITY = 'ACTIVITY',
+  TRANSPORT = 'TRANSPORT',
+  HOTEL = 'HOTEL',
+  CUSTOM = 'CUSTOM',
+}
+
+export enum NoteVisibility {
+  SHARED = 'SHARED',
+  PRIVATE = 'PRIVATE',
+}
+
+export enum ExpenseCategory {
+  TRANSPORT = 'TRANSPORT',
+  HOTEL = 'HOTEL',
+  FOOD = 'FOOD',
+  ACTIVITIES = 'ACTIVITIES',
+  SHOPPING = 'SHOPPING',
+  FLIGHTS = 'FLIGHTS',
+  OTHER = 'OTHER',
+}
+
+export enum SavedItemType {
+  DESTINATION = 'DESTINATION',
+  PLACE = 'PLACE',
+}
+
+export enum TravelPace {
+  RELAXED = 'RELAXED',
+  BALANCED = 'BALANCED',
+  PACKED = 'PACKED',
+}
+
+export enum BudgetPreference {
+  BUDGET = 'BUDGET',
+  MODERATE = 'MODERATE',
+  LUXURY = 'LUXURY',
+}
+
+export enum AiJobStatus {
+  PROCESSING = 'PROCESSING',
+  COMPLETED = 'COMPLETED',
+  FAILED = 'FAILED',
+}
+
+export enum TravelMode {
+  DRIVING = 'DRIVING',
+  WALKING = 'WALKING',
+  BICYCLING = 'BICYCLING',
+  TRANSIT = 'TRANSIT',
+}
+
+export enum NotificationType {
+  WELCOME = 'WELCOME',
+  EMAIL_VERIFICATION = 'EMAIL_VERIFICATION',
+  PASSWORD_RESET = 'PASSWORD_RESET',
+  TRIP_INVITATION = 'TRIP_INVITATION',
+  INVITATION_ACCEPTED = 'INVITATION_ACCEPTED',
+  OWNERSHIP_TRANSFERRED = 'OWNERSHIP_TRANSFERRED',
+  ITINERARY_COMPLETED = 'ITINERARY_COMPLETED',
+  TRIP_REMINDER = 'TRIP_REMINDER',
+}

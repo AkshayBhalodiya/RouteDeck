@@ -1,0 +1,276 @@
+import {
+  BadRequestException,
+  Injectable,
+  NotFoundException,
+} from '@nestjs/common';
+import { InjectModel } from '@nestjs/mongoose';
+import { Model } from 'mongoose';
+import { buildPaginationMeta } from '../../common/dto/pagination.dto';
+import {
+  InvitationStatus,
+  TripRole,
+  TripStatus,
+} from '../../common/enums';
+import {
+  Destination,
+  DestinationDocument,
+} from '../../database/schemas/destination.schema';
+import {
+  ItineraryDay,
+  ItineraryDayDocument,
+} from '../../database/schemas/itinerary-day.schema';
+import {
+  ItineraryItem,
+  ItineraryItemDocument,
+} from '../../database/schemas/itinerary-item.schema';
+import {
+  TripMember,
+  TripMemberDocument,
+} from '../../database/schemas/trip-member.schema';
+import { Trip, TripDocument } from '../../database/schemas/trip.schema';
+import {
+  CreateTripDto,
+  ListTripsQueryDto,
+  UpdateTripDto,
+  UpdateTripStatusDto,
+} from './dto/trips.dto';
+import { TripAccessService } from './trip-access.service';
+
+@Injectable()
+export class TripsService {
+  constructor(
+    @InjectModel(Trip.name) private readonly tripModel: Model<TripDocument>,
+    @InjectModel(TripMember.name)
+    private readonly tripMemberModel: Model<TripMemberDocument>,
+    @InjectModel(Destination.name)
+    private readonly destinationModel: Model<DestinationDocument>,
+    @InjectModel(ItineraryDay.name)
+    private readonly dayModel: Model<ItineraryDayDocument>,
+    @InjectModel(ItineraryItem.name)
+    private readonly itemModel: Model<ItineraryItemDocument>,
+    private readonly tripAccess: TripAccessService,
+  ) {}
+
+  private validateDates(startDate: string, endDate: string) {
+    const start = new Date(startDate);
+    const end = new Date(endDate);
+    if (Number.isNaN(start.getTime()) || Number.isNaN(end.getTime())) {
+      throw new BadRequestException('Invalid trip dates');
+    }
+    if (end.getTime() < start.getTime()) {
+      throw new BadRequestException('endDate must be on or after startDate');
+    }
+  }
+
+  private formatTrip(trip: TripDocument) {
+    return {
+      id: trip._id,
+      name: trip.name,
+      destinationId: trip.destinationId,
+      startDate: trip.startDate,
+      endDate: trip.endDate,
+      status: trip.status,
+      budget: {
+        amount: trip.budgetAmount,
+        currency: trip.budgetCurrency,
+      },
+      travelersCount: trip.travelersCount,
+      description: trip.description,
+      ownerId: trip.ownerId,
+      createdAt: trip.createdAt,
+      updatedAt: trip.updatedAt,
+    };
+  }
+
+  async create(userId: string, dto: CreateTripDto) {
+    this.validateDates(dto.startDate, dto.endDate);
+    const dest = await this.destinationModel.findById(dto.destinationId).exec();
+    if (!dest) {
+      throw new NotFoundException('Destination not found');
+    }
+
+    const trip = await this.tripModel.create({
+      ownerId: userId,
+      destinationId: dto.destinationId,
+      name: dto.name.trim(),
+      description: dto.description || '',
+      startDate: dto.startDate,
+      endDate: dto.endDate,
+      budgetAmount: dto.budget?.amount ?? 0,
+      budgetCurrency: (dto.budget?.currency || dest.localCurrency || 'USD').toUpperCase(),
+      travelersCount: dto.travelersCount || 1,
+      status: TripStatus.PLANNING,
+    });
+
+    await this.tripMemberModel.create({
+      tripId: trip._id,
+      userId,
+      role: TripRole.OWNER,
+      invitationStatus: InvitationStatus.ACCEPTED,
+      canInvite: true,
+    });
+
+    return this.formatTrip(trip);
+  }
+
+  async list(userId: string, query: ListTripsQueryDto) {
+    const page = query.page || 1;
+    const limit = query.limit || 20;
+    const skip = (page - 1) * limit;
+
+    const memberships = await this.tripMemberModel
+      .find({ userId, invitationStatus: InvitationStatus.ACCEPTED })
+      .exec();
+    const tripIds = memberships.map((m) => m.tripId);
+
+    const filter: Record<string, any> = {
+      _id: { $in: tripIds },
+      deletedAt: null,
+    };
+    if (query.status) {
+      filter.status = query.status;
+    }
+
+    const [trips, total] = await Promise.all([
+      this.tripModel
+        .find(filter)
+        .sort({ createdAt: -1 })
+        .skip(skip)
+        .limit(limit)
+        .exec(),
+      this.tripModel.countDocuments(filter),
+    ]);
+
+    return {
+      data: trips.map((t) => this.formatTrip(t)),
+      meta: buildPaginationMeta(page, limit, total),
+    };
+  }
+
+  async getById(userId: string, tripId: string) {
+    const { trip } = await this.tripAccess.assertTripAccess(tripId, userId);
+    return this.formatTrip(trip);
+  }
+
+  async update(userId: string, tripId: string, dto: UpdateTripDto) {
+    const { trip } = await this.tripAccess.assertTripAccess(tripId, userId, [
+      TripRole.OWNER,
+      TripRole.EDITOR,
+    ]);
+
+    const newStart = dto.startDate ?? trip.startDate;
+    const newEnd = dto.endDate ?? trip.endDate;
+    this.validateDates(newStart, newEnd);
+
+    if (dto.name !== undefined) trip.name = dto.name.trim();
+    if (dto.description !== undefined) trip.description = dto.description;
+    if (dto.travelersCount !== undefined)
+      trip.travelersCount = dto.travelersCount;
+    trip.startDate = newStart;
+    trip.endDate = newEnd;
+
+    await trip.save();
+    return this.formatTrip(trip);
+  }
+
+  async updateStatus(
+    userId: string,
+    tripId: string,
+    dto: UpdateTripStatusDto,
+  ) {
+    const { trip } = await this.tripAccess.assertTripAccess(tripId, userId, [
+      TripRole.OWNER,
+      TripRole.EDITOR,
+    ]);
+    trip.status = dto.status;
+    await trip.save();
+    return this.formatTrip(trip);
+  }
+
+  async archive(userId: string, tripId: string) {
+    const { trip } = await this.tripAccess.assertTripAccess(tripId, userId, [
+      TripRole.OWNER,
+    ]);
+    trip.status = TripStatus.ARCHIVED;
+    await trip.save();
+    return this.formatTrip(trip);
+  }
+
+  async remove(userId: string, tripId: string) {
+    const { trip } = await this.tripAccess.assertTripAccess(tripId, userId, [
+      TripRole.OWNER,
+    ]);
+    trip.deletedAt = new Date();
+    await trip.save();
+    return null;
+  }
+
+  async duplicate(userId: string, tripId: string) {
+    const { trip } = await this.tripAccess.assertTripAccess(tripId, userId);
+
+    const duplicated = await this.tripModel.create({
+      ownerId: userId,
+      destinationId: trip.destinationId,
+      name: `${trip.name} (Copy)`,
+      description: trip.description,
+      startDate: trip.startDate,
+      endDate: trip.endDate,
+      budgetAmount: trip.budgetAmount,
+      budgetCurrency: trip.budgetCurrency,
+      travelersCount: trip.travelersCount,
+      status: TripStatus.DRAFT,
+    });
+
+    await this.tripMemberModel.create({
+      tripId: duplicated._id,
+      userId,
+      role: TripRole.OWNER,
+      invitationStatus: InvitationStatus.ACCEPTED,
+      canInvite: true,
+    });
+
+    const days = await this.dayModel
+      .find({ tripId: trip._id })
+      .sort({ dayNumber: 1 })
+      .exec();
+
+    for (const day of days) {
+      const newDay = await this.dayModel.create({
+        tripId: duplicated._id,
+        dayNumber: day.dayNumber,
+        date: day.date,
+        title: day.title,
+        description: day.description,
+      });
+
+      const items = await this.itemModel
+        .find({ itineraryDayId: day._id })
+        .sort({ displayOrder: 1 })
+        .exec();
+
+      for (const item of items) {
+        await this.itemModel.create({
+          tripId: duplicated._id,
+          itineraryDayId: newDay._id,
+          placeId: item.placeId,
+          type: item.type,
+          name: item.name,
+          description: item.description,
+          startTime: item.startTime,
+          endTime: item.endTime,
+          durationMinutes: item.durationMinutes,
+          locationName: item.locationName,
+          latitude: item.latitude,
+          longitude: item.longitude,
+          notes: item.notes,
+          estimatedCost: item.estimatedCost,
+          currency: item.currency,
+          displayOrder: item.displayOrder,
+          externalBookingRef: null,
+        });
+      }
+    }
+
+    return this.formatTrip(duplicated);
+  }
+}

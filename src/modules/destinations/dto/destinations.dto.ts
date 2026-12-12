@@ -1,0 +1,113 @@
+import { ApiProperty, ApiPropertyOptional, PartialType } from '@nestjs/swagger';
+import {
+  IsArray,
+  IsBoolean,
+  IsEnum,
+  IsNotEmpty,
+  IsNumber,
+  IsOptional,
+  IsString,
+  Length,
+  Max,
+  Min,
+} from 'class-validator';
+import { DestinationType, EntityStatus } from '../../../common/enums';
+import { PaginationQueryDto } from '../../../common/dto/pagination.dto';
+
+export class ListDestinationsQueryDto extends PaginationQueryDto {
+  @ApiPropertyOptional({ example: 'IN' })
+  @IsOptional()
+  @IsString()
+  country?: string;
+
+  @ApiPropertyOptional({ enum: DestinationType })
+  @IsOptional()
+  @IsEnum(DestinationType)
+  type?: DestinationType;
+
+  @ApiPropertyOptional({ example: 'goa' })
+  @IsOptional()
+  @IsString()
+  q?: string;
+}
+
+export class CreateDestinationDto {
+  @ApiProperty({ example: 'Goa' })
+  @IsString()
+  @IsNotEmpty()
+  name: string;
+
+  @ApiProperty({ example: 'goa' })
+  @IsString()
+  @IsNotEmpty()
+  slug: string;
+
+  @ApiProperty({ enum: DestinationType, example: DestinationType.STATE })
+  @IsEnum(DestinationType)
+  type: DestinationType;
+
+  @ApiProperty({ example: 'IN' })
+  @IsString()
+  @Length(2, 2)
+  countryCode: string;
+
+  @ApiPropertyOptional({ example: null })
+  @IsOptional()
+  @IsString()
+  parentDestinationId?: string | null;
+
+  @ApiPropertyOptional({ example: 'Popular coastal destination in India' })
+  @IsOptional()
+  @IsString()
+  description?: string;
+
+  @ApiProperty({ example: 15.2993 })
+  @IsNumber()
+  @Min(-90)
+  @Max(90)
+  latitude: number;
+
+  @ApiProperty({ example: 74.124 })
+  @IsNumber()
+  @Min(-180)
+  @Max(180)
+  longitude: number;
+
+  @ApiProperty({ example: 'Asia/Kolkata' })
+  @IsString()
+  @IsNotEmpty()
+  timezone: string;
+
+  @ApiProperty({ example: 'INR' })
+  @IsString()
+  @Length(3, 3)
+  localCurrency: string;
+
+  @ApiPropertyOptional({ example: 'https://cdn.example.com/goa.jpg' })
+  @IsOptional()
+  @IsString()
+  imageUrl?: string;
+
+  @ApiPropertyOptional({ type: [String] })
+  @IsOptional()
+  @IsArray()
+  @IsString({ each: true })
+  images?: string[];
+
+  @ApiPropertyOptional({ example: 95 })
+  @IsOptional()
+  @IsNumber()
+  popularityScore?: number;
+
+  @ApiPropertyOptional({ example: true })
+  @IsOptional()
+  @IsBoolean()
+  featured?: boolean;
+
+  @ApiPropertyOptional({ enum: EntityStatus, default: EntityStatus.ACTIVE })
+  @IsOptional()
+  @IsEnum(EntityStatus)
+  status?: EntityStatus;
+}
+
+export class UpdateDestinationDto extends PartialType(CreateDestinationDto) {}
