@@ -9,27 +9,53 @@
 <body>
   <!-- Login Screen -->
   <div id="login-view" class="login-wrapper">
-    <div class="login-card">
-      <div class="brand">
-        <span class="brand-logo">R</span>
+    <div class="login-shell">
+      <div class="login-hero">
         <div>
-          <div class="brand-title">RouteDeck</div>
-          <div class="brand-sub">Admin Console</div>
+          <div class="brand">
+            <span class="brand-logo brand-logo-light">R</span>
+            <div>
+              <div class="brand-title" style="color:#fff;">RouteDeck</div>
+              <div class="brand-sub" style="color:rgba(255,255,255,0.85);">Admin Console</div>
+            </div>
+          </div>
+          <h1 class="hero-heading">Plan smarter.<br/>Travel better.</h1>
+          <p class="hero-copy">Centralized control center for destinations, attractions, user access, collaborative trips, and AI travel planning.</p>
+          <ul class="hero-list">
+            <li><span class="hero-check">&#10003;</span> Worldwide Destinations &amp; Geo-Indexed Places</li>
+            <li><span class="hero-check">&#10003;</span> Trips, Itineraries, Notes &amp; Decimal-Safe Budgets</li>
+            <li><span class="hero-check">&#10003;</span> AI Planner, Live Weather, Currency &amp; Audit Logs</li>
+          </ul>
+        </div>
+        <div class="hero-footer">RouteDeck Backend V1 &bull; MongoDB &amp; OpenAPI</div>
+      </div>
+
+      <div class="login-panel">
+        <div class="login-card">
+          <div class="login-card-header">
+            <h2>Welcome back</h2>
+            <p class="subtitle">Sign in with your administrator account to continue.</p>
+          </div>
+          <form id="login-form">
+            <div class="form-group">
+              <label for="login-email">Email Address</label>
+              <input id="login-email" type="email" value="admin@routedeck.com" autocomplete="email" required />
+            </div>
+            <div class="form-group">
+              <label for="login-password">Password</label>
+              <div class="password-field">
+                <input id="login-password" type="password" placeholder="Enter admin password" autocomplete="current-password" required />
+                <button type="button" id="toggle-password-btn" class="password-toggle" aria-label="Show password">Show</button>
+              </div>
+            </div>
+            <div id="login-error" class="login-alert hidden" role="alert"></div>
+            <button id="login-submit-btn" type="submit" class="btn btn-primary btn-full login-submit">Sign In to Console</button>
+          </form>
+          <div class="login-links">
+            <a href="/api/docs" target="_blank">Open Swagger API Docs &rarr;</a>
+          </div>
         </div>
       </div>
-      <p class="subtitle">Sign in with your administrator credentials to manage destinations, places, users, and trips.</p>
-      <form id="login-form">
-        <div class="form-group">
-          <label for="login-email">Email Address</label>
-          <input id="login-email" type="email" value="admin@routedeck.com" required />
-        </div>
-        <div class="form-group">
-          <label for="login-password">Password</label>
-          <input id="login-password" type="password" placeholder="Enter admin password" required />
-        </div>
-        <button type="submit" class="btn btn-primary btn-full">Sign In to Console</button>
-        <p id="login-error" class="error-text hidden"></p>
-      </form>
     </div>
   </div>
 

@@ -544,9 +544,19 @@ async function openTripModal(trip = null) {
 }
 
 // Event Listeners
+$('toggle-password-btn').addEventListener('click', () => {
+  const input = $('login-password');
+  const isPass = input.type === 'password';
+  input.type = isPass ? 'text' : 'password';
+  $('toggle-password-btn').textContent = isPass ? 'Hide' : 'Show';
+});
+
 $('login-form').addEventListener('submit', async (e) => {
   e.preventDefault();
   $('login-error').classList.add('hidden');
+  const submitBtn = $('login-submit-btn');
+  submitBtn.disabled = true;
+  submitBtn.textContent = 'Signing in...';
   try {
     const res = await api('/auth/login', {
       method: 'POST',
@@ -562,6 +572,9 @@ $('login-form').addEventListener('submit', async (e) => {
   } catch (err) {
     $('login-error').textContent = err.message;
     $('login-error').classList.remove('hidden');
+  } finally {
+    submitBtn.disabled = false;
+    submitBtn.textContent = 'Sign In to Console';
   }
 });
 
