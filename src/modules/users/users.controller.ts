@@ -19,6 +19,7 @@ import {
 } from '@nestjs/swagger';
 import { diskStorage } from 'multer';
 import * as fs from 'fs';
+import * as os from 'os';
 import * as path from 'path';
 import { CurrentUser, ResponseMessage } from '../../common/decorators';
 import { generateUuid } from '../../common/utils/crypto.util';
@@ -76,9 +77,12 @@ export class UsersController {
     FileInterceptor('file', {
       storage: diskStorage({
         destination: (_req, _file, cb) => {
-          const uploadDir = path.join(process.cwd(), 'uploads', 'profiles');
-          fs.mkdirSync(uploadDir, { recursive: true });
-          cb(null, uploadDir);
+          const baseDir =
+            process.env.VERCEL === '1'
+              ? path.join(os.tmpdir(), 'uploads', 'profiles')
+              : path.join(process.cwd(), 'uploads', 'profiles');
+          fs.mkdirSync(baseDir, { recursive: true });
+          cb(null, baseDir);
         },
         filename: (_req, file, cb) => {
           const ext = path.extname(file.originalname) || '.jpg';
