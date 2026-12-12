@@ -64,8 +64,31 @@ async function api(path, options = {}) {
   return json;
 }
 
+const TAB_TITLES = {
+  dashboard: 'Dashboard Overview',
+  destinations: 'Destinations',
+  places: 'Places & Attractions',
+  users: 'Users Management',
+  trips: 'Trips & Itinerary',
+  notifications: 'Notifications & Broadcast',
+  ai: 'AI Jobs & Live Integrations',
+  audit: 'Audit Logs',
+};
+
+function applyTheme(theme) {
+  document.documentElement.setAttribute('data-theme', theme);
+  localStorage.setItem('rd_admin_theme', theme);
+  const btn = $('theme-toggle-btn');
+  if (btn) btn.textContent = theme === 'dark' ? 'Light Mode' : 'Dark Mode';
+}
+
+applyTheme(localStorage.getItem('rd_admin_theme') || 'light');
+
 function switchTab(tabName) {
   toggleMobileSidebar(true);
+  if ($('topbar-section-title')) {
+    $('topbar-section-title').textContent = TAB_TITLES[tabName] || 'Admin Console';
+  }
   document.querySelectorAll('.nav-btn').forEach((btn) => {
     btn.classList.toggle('active', btn.dataset.tab === tabName);
   });
@@ -96,14 +119,12 @@ async function initSession() {
     }
     $('admin-email-label').textContent = me.data.email;
     $('login-view').classList.add('hidden');
-    $('mobile-topbar').classList.remove('hidden');
     $('app-view').classList.remove('hidden');
     switchTab('dashboard');
   } catch {
     accessToken = '';
     localStorage.removeItem('rd_admin_token');
     $('login-view').classList.remove('hidden');
-    $('mobile-topbar').classList.add('hidden');
     $('app-view').classList.add('hidden');
   }
 }
@@ -556,6 +577,10 @@ document.querySelectorAll('.nav-btn').forEach((btn) => {
 
 $('menu-toggle-btn').addEventListener('click', () => toggleMobileSidebar());
 $('sidebar-backdrop').addEventListener('click', () => toggleMobileSidebar(true));
+$('theme-toggle-btn').addEventListener('click', () => {
+  const current = document.documentElement.getAttribute('data-theme') || 'light';
+  applyTheme(current === 'dark' ? 'light' : 'dark');
+});
 $('filter-destinations').addEventListener('input', renderDestinations);
 $('filter-places').addEventListener('input', renderPlaces);
 $('filter-users').addEventListener('input', renderUsers);
