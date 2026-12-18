@@ -1,0 +1,962 @@
+import { BadRequestException, Injectable } from '@nestjs/common';
+import { InjectModel } from '@nestjs/mongoose';
+import { plainToInstance } from 'class-transformer';
+import { validate } from 'class-validator';
+import * as ExcelJS from 'exceljs';
+import { Model } from 'mongoose';
+import {
+  DestinationType,
+  EntityStatus,
+  InvitationStatus,
+  ItineraryItemType,
+  TripRole,
+  TripStatus,
+} from '../../common/enums';
+import {
+  Destination,
+  DestinationDocument,
+} from '../../database/schemas/destination.schema';
+import {
+  ItineraryDay,
+  ItineraryDayDocument,
+} from '../../database/schemas/itinerary-day.schema';
+import {
+  ItineraryItem,
+  ItineraryItemDocument,
+} from '../../database/schemas/itinerary-item.schema';
+import {
+  TripMember,
+  TripMemberDocument,
+} from '../../database/schemas/trip-member.schema';
+import { Trip, TripDocument } from '../../database/schemas/trip.schema';
+import { User, UserDocument } from '../../database/schemas/user.schema';
+import { CreateDestinationDto } from '../destinations/dto/destinations.dto';
+
+export type ImportEntity = 'destinations' | 'trips' | 'itineraries';
+
+export const IMPORT_ENTITIES: ImportEntity[] = [
+  'destinations',
+  'trips',
+  'itineraries',
+];
+
+export const MAX_IMPORT_ROWS = 2000;
+
+type CellValue = string | number | boolean | Date | null;
+type RawRow = Record<string, CellValue>;
+
+export interface ImportRowResult {
+  row: number; // spreadsheet row number (header = 1)
+  status: 'created' | 'valid' | 'skipped' | 'error';
+  message?: string;
+  id?: string;
+  label?: string;
+}
+
+export interface ImportSummary {
+  entity: ImportEntity;
+  dryRun: boolean;
+  totalRows: number;
+  created: number;
+  valid: number;
+  skipped: number;
+  failed: number;
+  rows: ImportRowResult[];
+}
+
+/**
+ * Column definitions per entity. The first entry is the canonical field name
+ * (also used as the template header); the rest are accepted aliases.
+ * Header matching ignores case, spaces, dashes and underscores.
+ */
+const COLUMNS: Record<ImportEntity, Record<string, string[]>> = {
+  destinations: {
+    name: ['name', 'destination', 'destinationname'],
+    slug: ['slug'],
+    type: ['type', 'destinationtype'],
+    countryCode: ['countrycode', 'country'],
+    parentSlug: ['parentslug', 'parent'],
+    parentDestinationId: ['parentdestinationid', 'parentid'],
+    description: ['description'],
+    latitude: ['latitude', 'lat'],
+    longitude: ['longitude', 'lng', 'lon', 'long'],
+    timezone: ['timezone', 'tz'],
+    localCurrency: ['localcurrency', 'currency'],
+    imageUrl: ['imageurl', 'image'],
+    images: ['images', 'imageurls', 'gallery'],
+    popularityScore: ['popularityscore', 'popularity'],
+    featured: ['featured'],
+    status: ['status'],
+  },
+  trips: {
+    name: ['name', 'tripname', 'trip'],
+    ownerEmail: ['owneremail', 'email', 'useremail'],
+    ownerId: ['ownerid', 'userid'],
+    destinationSlug: ['destinationslug', 'destination'],
+    destinationId: ['destinationid'],
+    startDate: ['startdate', 'start', 'from'],
+    endDate: ['enddate', 'end', 'to'],
+    budgetAmount: ['budgetamount', 'budget'],
+    budgetCurrency: ['budgetcurrency', 'currency'],
+    travelersCount: ['travelerscount', 'travellerscount', 'travelers', 'travellers'],
+    status: ['status'],
+    description: ['description'],
+  },
+  itineraries: {
+    tripId: ['tripid'],
+    tripName: ['tripname', 'trip'],
+    dayNumber: ['daynumber', 'day', 'dayno'],
+    dayTitle: ['daytitle'],
+    dayDate: ['daydate', 'date'],
+    dayDescription: ['daydescription'],
+    itemName: ['itemname', 'activity', 'item', 'name', 'place'],
+    itemType: ['itemtype', 'type'],
+    startTime: ['starttime'],
+    endTime: ['endtime'],
+    durationMinutes: ['durationminutes', 'duration'],
+    locationName: ['locationname', 'location'],
+    latitude: ['latitude', 'lat'],
+    longitude: ['longitude', 'lng', 'lon'],
+    description: ['description', 'itemdescription'],
+    notes: ['notes'],
+    estimatedCost: ['estimatedcost', 'cost'],
+    currency: ['currency'],
+  },
+};
+
+const TEMPLATE_SAMPLES: Record<ImportEntity, Record<string, any>[]> = {
+  destinations: [
+    {
+      name: 'Goa',
+      slug: 'goa',
+      type: 'STATE',
+      countryCode: 'IN',
+      parentSlug: '',
+      parentDestinationId: '',
+      description: 'Popular coastal destination in India',
+      latitude: 15.2993,
+      longitude: 74.124,
+      timezone: 'Asia/Kolkata',
+      localCurrency: 'INR',
+      imageUrl: 'https://cdn.example.com/goa.jpg',
+      images: 'https://cdn.example.com/goa-1.jpg|https://cdn.example.com/goa-2.jpg',
+      popularityScore: 95,
+      featured: 'TRUE',
+      status: 'ACTIVE',
+    },
+  ],
+  trips: [
+    {
+      name: 'Goa Beach Getaway',
+      ownerEmail: 'traveler@example.com',
+      ownerId: '',
+      destinationSlug: 'goa',
+      destinationId: '',
+      startDate: '2027-01-10',
+      endDate: '2027-01-14',
+      budgetAmount: 50000,
+      budgetCurrency: 'INR',
+      travelersCount: 2,
+      status: 'PLANNING',
+      description: 'Relaxing beach holiday',
+    },
+  ],
+  itineraries: [
+    {
+      tripId: '<trip id>',
+      tripName: '',
+      dayNumber: 1,
+      dayTitle: 'Explore North Goa',
+      dayDate: '2027-01-10',
+      dayDescription: '',
+      itemName: 'Baga Beach',
+      itemType: 'PLACE',
+      startTime: '09:00',
+      endTime: '12:00',
+      durationMinutes: 180,
+      locationName: 'Baga, Goa',
+      latitude: 15.5553,
+      longitude: 73.7517,
+      description: 'Morning at the beach',
+      notes: '',
+      estimatedCost: 0,
+      currency: 'INR',
+    },
+    {
+      tripId: '<trip id>',
+      tripName: '',
+      dayNumber: 1,
+      dayTitle: 'Explore North Goa',
+      dayDate: '2027-01-10',
+      dayDescription: '',
+      itemName: 'Fort Aguada',
+      itemType: 'ACTIVITY',
+      startTime: '15:00',
+      endTime: '17:00',
+      durationMinutes: 120,
+      locationName: 'Candolim, Goa',
+      latitude: 15.4925,
+      longitude: 73.7735,
+      description: '',
+      notes: 'Carry water',
+      estimatedCost: 100,
+      currency: 'INR',
+    },
+  ],
+};
+
+const normalizeHeader = (h: string) =>
+  String(h || '')
+    .replace(/^\uFEFF/, '')
+    .toLowerCase()
+    .replace(/[^a-z0-9]/g, '');
+
+const pad = (n: number) => String(n).padStart(2, '0');
+
+@Injectable()
+export class AdminImportService {
+  constructor(
+    @InjectModel(User.name) private readonly userModel: Model<UserDocument>,
+    @InjectModel(Destination.name)
+    private readonly destinationModel: Model<DestinationDocument>,
+    @InjectModel(Trip.name) private readonly tripModel: Model<TripDocument>,
+    @InjectModel(TripMember.name)
+    private readonly tripMemberModel: Model<TripMemberDocument>,
+    @InjectModel(ItineraryDay.name)
+    private readonly dayModel: Model<ItineraryDayDocument>,
+    @InjectModel(ItineraryItem.name)
+    private readonly itemModel: Model<ItineraryItemDocument>,
+  ) {}
+
+  // ==================== TEMPLATES ====================
+
+  async buildTemplate(
+    entity: ImportEntity,
+    format: 'csv' | 'xlsx',
+  ): Promise<{ buffer: Buffer; filename: string; contentType: string }> {
+    const headers = Object.keys(COLUMNS[entity]);
+    const samples = TEMPLATE_SAMPLES[entity];
+
+    if (format === 'csv') {
+      const esc = (v: any) => {
+        const s = String(v ?? '');
+        return /[",\r\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
+      };
+      const lines = [
+        headers.join(','),
+        ...samples.map((s) => headers.map((h) => esc(s[h])).join(',')),
+      ];
+      return {
+        buffer: Buffer.from('\uFEFF' + lines.join('\r\n') + '\r\n', 'utf8'),
+        filename: `routedeck-${entity}-template.csv`,
+        contentType: 'text/csv; charset=utf-8',
+      };
+    }
+
+    const wb = new ExcelJS.Workbook();
+    const ws = wb.addWorksheet(entity);
+    ws.columns = headers.map((h) => ({
+      header: h,
+      key: h,
+      width: Math.max(14, h.length + 4),
+    }));
+    ws.getRow(1).font = { bold: true };
+    samples.forEach((s) => ws.addRow(s));
+    // Keep date/time columns as text so Excel doesn't reformat them.
+    ['startDate', 'endDate', 'dayDate', 'startTime', 'endTime'].forEach((key) => {
+      if (headers.includes(key)) ws.getColumn(key).numFmt = '@';
+    });
+
+    const help = wb.addWorksheet('Help');
+    help.columns = [
+      { header: 'Column', key: 'col', width: 24 },
+      { header: 'Notes', key: 'note', width: 90 },
+    ];
+    help.getRow(1).font = { bold: true };
+    this.helpRows(entity).forEach((r) => help.addRow(r));
+
+    const buffer = Buffer.from(await wb.xlsx.writeBuffer());
+    return {
+      buffer,
+      filename: `routedeck-${entity}-template.xlsx`,
+      contentType:
+        'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+    };
+  }
+
+  private helpRows(entity: ImportEntity): { col: string; note: string }[] {
+    if (entity === 'destinations') {
+      return [
+        { col: 'name', note: 'Required.' },
+        { col: 'slug', note: 'Optional. Generated from name when empty. Must be unique.' },
+        { col: 'type', note: `Required. One of: ${Object.values(DestinationType).join(', ')}` },
+        { col: 'countryCode', note: 'Required. 2-letter ISO code, e.g. IN.' },
+        { col: 'parentSlug / parentDestinationId', note: 'Optional parent destination (slug may refer to a row earlier in the same file).' },
+        { col: 'latitude / longitude', note: 'Required numbers.' },
+        { col: 'timezone', note: 'Optional, default UTC. e.g. Asia/Kolkata' },
+        { col: 'localCurrency', note: 'Optional, default USD. 3-letter code.' },
+        { col: 'images', note: 'Optional. Multiple URLs separated by | or ;' },
+        { col: 'featured', note: 'Optional. TRUE/FALSE, yes/no, 1/0' },
+        { col: 'status', note: `Optional. ${Object.values(EntityStatus).join(', ')}` },
+      ];
+    }
+    if (entity === 'trips') {
+      return [
+        { col: 'name', note: 'Required.' },
+        { col: 'ownerEmail / ownerId', note: 'Required (one of). The user who owns the trip.' },
+        { col: 'destinationSlug / destinationId', note: 'Required (one of).' },
+        { col: 'startDate / endDate', note: 'Required. YYYY-MM-DD. endDate must be on or after startDate.' },
+        { col: 'budgetAmount', note: 'Optional, default 0.' },
+        { col: 'budgetCurrency', note: 'Optional, default USD.' },
+        { col: 'travelersCount', note: 'Optional, default 1.' },
+        { col: 'status', note: `Optional. One of: ${Object.values(TripStatus).join(', ')}` },
+      ];
+    }
+    return [
+      { col: 'tripId / tripName', note: 'Required unless importing from a trip\'s Manage dialog. tripName must match exactly one trip.' },
+      { col: 'dayNumber', note: 'Required. Day is created if it does not exist yet.' },
+      { col: 'dayTitle', note: 'Optional. Used when creating the day (default "Day N").' },
+      { col: 'dayDate', note: 'Optional. YYYY-MM-DD.' },
+      { col: 'itemName', note: 'Optional. Leave empty to only create the day; otherwise one item per row.' },
+      { col: 'itemType', note: `Optional, default ACTIVITY. One of: ${Object.values(ItineraryItemType).join(', ')}` },
+      { col: 'startTime / endTime', note: 'Optional. HH:mm (24h).' },
+      { col: 'estimatedCost / currency', note: 'Optional. currency defaults to the trip budget currency.' },
+    ];
+  }
+
+  // ==================== FILE PARSING ====================
+
+  async parseFile(file: Express.Multer.File): Promise<RawRow[]> {
+    if (!file || !file.buffer?.length) {
+      throw new BadRequestException('Please upload a non-empty CSV or Excel file');
+    }
+    const name = (file.originalname || '').toLowerCase();
+    let matrix: CellValue[][];
+    if (name.endsWith('.csv') || name.endsWith('.txt')) {
+      matrix = this.parseCsv(file.buffer.toString('utf8'));
+    } else if (name.endsWith('.xlsx')) {
+      matrix = await this.parseXlsx(file.buffer);
+    } else {
+      throw new BadRequestException(
+        'Unsupported file type. Upload a .csv or .xlsx file (old .xls files must be re-saved as .xlsx)',
+      );
+    }
+
+    if (matrix.length < 2) {
+      throw new BadRequestException('The file needs a header row and at least one data row');
+    }
+    const headers = matrix[0].map((h) => normalizeHeader(String(h ?? '')));
+    const rows: RawRow[] = [];
+    for (let i = 1; i < matrix.length; i++) {
+      const cells = matrix[i];
+      if (!cells || cells.every((c) => c === null || String(c).trim() === '')) {
+        continue;
+      }
+      const row: RawRow = { __row: i + 1 };
+      headers.forEach((h, idx) => {
+        if (h) row[h] = cells[idx] ?? null;
+      });
+      rows.push(row);
+    }
+    if (rows.length === 0) {
+      throw new BadRequestException('No data rows found in the file');
+    }
+    if (rows.length > MAX_IMPORT_ROWS) {
+      throw new BadRequestException(
+        `Too many rows (${rows.length}). The limit is ${MAX_IMPORT_ROWS} per file`,
+      );
+    }
+    return rows;
+  }
+
+  private parseCsv(text: string): CellValue[][] {
+    text = text.replace(/^\uFEFF/, '');
+    // Auto-detect delimiter from the header line (comma, semicolon or tab).
+    const firstLine = text.split(/\r?\n/, 1)[0] || '';
+    const counts = [',', ';', '\t'].map((d) => ({
+      d,
+      n: firstLine.split(d).length,
+    }));
+    const delim = counts.sort((a, b) => b.n - a.n)[0].d;
+
+    const rows: CellValue[][] = [];
+    let row: CellValue[] = [];
+    let field = '';
+    let inQuotes = false;
+    for (let i = 0; i < text.length; i++) {
+      const ch = text[i];
+      if (inQuotes) {
+        if (ch === '"') {
+          if (text[i + 1] === '"') {
+            field += '"';
+            i++;
+          } else {
+            inQuotes = false;
+          }
+        } else {
+          field += ch;
+        }
+        continue;
+      }
+      if (ch === '"') {
+        inQuotes = true;
+      } else if (ch === delim) {
+        row.push(field);
+        field = '';
+      } else if (ch === '\n' || ch === '\r') {
+        if (ch === '\r' && text[i + 1] === '\n') i++;
+        row.push(field);
+        rows.push(row);
+        row = [];
+        field = '';
+      } else {
+        field += ch;
+      }
+    }
+    if (field !== '' || row.length > 0) {
+      row.push(field);
+      rows.push(row);
+    }
+    return rows;
+  }
+
+  private async parseXlsx(buffer: Buffer): Promise<CellValue[][]> {
+    const wb = new ExcelJS.Workbook();
+    try {
+      await wb.xlsx.load(buffer as any);
+    } catch {
+      throw new BadRequestException('Could not read the Excel file. Is it a valid .xlsx?');
+    }
+    const ws = wb.worksheets[0];
+    if (!ws) throw new BadRequestException('The Excel file has no worksheets');
+
+    const matrix: CellValue[][] = [];
+    ws.eachRow({ includeEmpty: true }, (row, rowNumber) => {
+      const out: CellValue[] = [];
+      row.eachCell({ includeEmpty: true }, (cell, col) => {
+        out[col - 1] = this.cellToValue(cell.value);
+      });
+      matrix[rowNumber - 1] = out;
+    });
+    for (let i = 0; i < matrix.length; i++) if (!matrix[i]) matrix[i] = [];
+    return matrix;
+  }
+
+  private cellToValue(v: ExcelJS.CellValue): CellValue {
+    if (v === null || v === undefined) return null;
+    if (v instanceof Date) return v;
+    if (typeof v === 'string' || typeof v === 'number' || typeof v === 'boolean') {
+      return v;
+    }
+    const obj: any = v;
+    if ('result' in obj) return this.cellToValue(obj.result); // formula
+    if ('richText' in obj) return obj.richText.map((r: any) => r.text).join('');
+    if ('text' in obj) return String(obj.text); // hyperlink
+    if ('error' in obj) return null;
+    return String(v);
+  }
+
+  // ==================== VALUE HELPERS ====================
+
+  private pick(entity: ImportEntity, raw: RawRow): Record<string, CellValue> {
+    const out: Record<string, CellValue> = {};
+    for (const [field, aliases] of Object.entries(COLUMNS[entity])) {
+      for (const a of aliases) {
+        if (a in raw && raw[a] !== null && String(raw[a]).trim() !== '') {
+          out[field] = raw[a];
+          break;
+        }
+      }
+    }
+    return out;
+  }
+
+  private str(v: CellValue | undefined): string | undefined {
+    if (v === null || v === undefined) return undefined;
+    if (v instanceof Date) return v.toISOString();
+    const s = String(v).trim();
+    return s === '' ? undefined : s;
+  }
+
+  private num(v: CellValue | undefined, field: string): number | undefined {
+    if (v === null || v === undefined || String(v).trim() === '') return undefined;
+    const n = typeof v === 'number' ? v : Number(String(v).replace(/,/g, '').trim());
+    if (!Number.isFinite(n)) throw new Error(`${field} must be a number`);
+    return n;
+  }
+
+  private bool(v: CellValue | undefined, field: string): boolean | undefined {
+    if (v === null || v === undefined || String(v).trim() === '') return undefined;
+    if (typeof v === 'boolean') return v;
+    const s = String(v).trim().toLowerCase();
+    if (['true', 'yes', 'y', '1'].includes(s)) return true;
+    if (['false', 'no', 'n', '0'].includes(s)) return false;
+    throw new Error(`${field} must be TRUE or FALSE`);
+  }
+
+  private enumVal<T extends Record<string, string>>(
+    v: CellValue | undefined,
+    e: T,
+    field: string,
+  ): T[keyof T] | undefined {
+    const s = this.str(v);
+    if (!s) return undefined;
+    const key = s.toUpperCase().replace(/[\s-]+/g, '_');
+    const values = Object.values(e) as string[];
+    if (!values.includes(key)) {
+      throw new Error(`${field} must be one of: ${values.join(', ')}`);
+    }
+    return key as T[keyof T];
+  }
+
+  /** Accepts Excel dates, YYYY-MM-DD, YYYY/MM/DD and DD-MM-YYYY / DD/MM/YYYY. */
+  private date(v: CellValue | undefined, field: string): string | undefined {
+    if (v === null || v === undefined || String(v).trim() === '') return undefined;
+    if (v instanceof Date) {
+      return `${v.getUTCFullYear()}-${pad(v.getUTCMonth() + 1)}-${pad(v.getUTCDate())}`;
+    }
+    if (typeof v === 'number') {
+      // Excel serial date stored as a plain number
+      const d = new Date(Math.round((v - 25569) * 86400 * 1000));
+      return this.date(d, field);
+    }
+    const s = String(v).trim();
+    let y: number, m: number, d: number;
+    let match = s.match(/^(\d{4})[-/.](\d{1,2})[-/.](\d{1,2})/);
+    if (match) {
+      [y, m, d] = [Number(match[1]), Number(match[2]), Number(match[3])];
+    } else if ((match = s.match(/^(\d{1,2})[-/.](\d{1,2})[-/.](\d{4})$/))) {
+      [d, m, y] = [Number(match[1]), Number(match[2]), Number(match[3])];
+    } else {
+      throw new Error(`${field} must be a date in YYYY-MM-DD format`);
+    }
+    const dt = new Date(Date.UTC(y, m - 1, d));
+    if (dt.getUTCFullYear() !== y || dt.getUTCMonth() !== m - 1 || dt.getUTCDate() !== d) {
+      throw new Error(`${field} is not a valid date`);
+    }
+    return `${y}-${pad(m)}-${pad(d)}`;
+  }
+
+  /** Accepts Excel times, fractions of a day, HH:mm[:ss] and h:mm AM/PM. */
+  private time(v: CellValue | undefined, field: string): string | undefined {
+    if (v === null || v === undefined || String(v).trim() === '') return undefined;
+    if (v instanceof Date) return `${pad(v.getUTCHours())}:${pad(v.getUTCMinutes())}`;
+    if (typeof v === 'number' && v >= 0 && v < 1) {
+      const mins = Math.round(v * 24 * 60);
+      return `${pad(Math.floor(mins / 60) % 24)}:${pad(mins % 60)}`;
+    }
+    const s = String(v).trim();
+    const match = s.match(/^(\d{1,2})[:.](\d{2})(?::\d{2})?\s*([ap]\.?m\.?)?$/i);
+    if (!match) throw new Error(`${field} must be a time in HH:mm format`);
+    let h = Number(match[1]);
+    const min = Number(match[2]);
+    const ampm = match[3]?.toLowerCase().replace(/\./g, '');
+    if (ampm === 'pm' && h < 12) h += 12;
+    if (ampm === 'am' && h === 12) h = 0;
+    if (h > 23 || min > 59) throw new Error(`${field} is not a valid time`);
+    return `${pad(h)}:${pad(min)}`;
+  }
+
+  private slugify(text: string) {
+    return text
+      .toLowerCase()
+      .normalize('NFKD')
+      .replace(/[\u0300-\u036f]/g, '')
+      .replace(/[^a-z0-9]+/g, '-')
+      .replace(/^-+|-+$/g, '');
+  }
+
+  private summarize(
+    entity: ImportEntity,
+    dryRun: boolean,
+    rows: ImportRowResult[],
+  ): ImportSummary {
+    const count = (s: ImportRowResult['status']) =>
+      rows.filter((r) => r.status === s).length;
+    return {
+      entity,
+      dryRun,
+      totalRows: rows.length,
+      created: count('created'),
+      valid: count('valid'),
+      skipped: count('skipped'),
+      failed: count('error'),
+      rows,
+    };
+  }
+
+  // ==================== DESTINATIONS ====================
+
+  async importDestinations(
+    rawRows: RawRow[],
+    dryRun: boolean,
+  ): Promise<ImportSummary> {
+    const results: ImportRowResult[] = [];
+    const seenSlugs = new Map<string, string>(); // slug -> id (or '' in dry run)
+
+    for (const raw of rawRows) {
+      const rowNum = Number(raw.__row);
+      const r = this.pick('destinations', raw);
+      const label = this.str(r.name);
+      try {
+        const name = label;
+        if (!name) throw new Error('name is required');
+        const slug = this.slugify(this.str(r.slug) || name);
+        if (!slug) throw new Error('slug could not be generated from name');
+
+        const imagesStr = this.str(r.images);
+        const payload: Record<string, any> = {
+          name,
+          slug,
+          type: this.enumVal(r.type, DestinationType, 'type'),
+          countryCode: this.str(r.countryCode)?.toUpperCase(),
+          description: this.str(r.description),
+          latitude: this.num(r.latitude, 'latitude'),
+          longitude: this.num(r.longitude, 'longitude'),
+          timezone: this.str(r.timezone) || 'UTC',
+          localCurrency: (this.str(r.localCurrency) || 'USD').toUpperCase(),
+          imageUrl: this.str(r.imageUrl),
+          images: imagesStr
+            ? imagesStr.split(/[|;\n]/).map((s) => s.trim()).filter(Boolean)
+            : undefined,
+          popularityScore: this.num(r.popularityScore, 'popularityScore'),
+          featured: this.bool(r.featured, 'featured'),
+          status: this.enumVal(r.status, EntityStatus, 'status'),
+        };
+
+        // Resolve parent destination by id or slug (may be created earlier in this file).
+        const parentId = this.str(r.parentDestinationId);
+        const parentSlug = this.str(r.parentSlug)?.toLowerCase();
+        if (parentId) {
+          const exists = await this.destinationModel.exists({ _id: parentId });
+          if (!exists) throw new Error(`parent destination id "${parentId}" not found`);
+          payload.parentDestinationId = parentId;
+        } else if (parentSlug) {
+          if (seenSlugs.has(parentSlug)) {
+            payload.parentDestinationId = seenSlugs.get(parentSlug) || null;
+          } else {
+            const parent = await this.destinationModel
+              .findOne({ slug: parentSlug })
+              .select('_id')
+              .exec();
+            if (!parent) throw new Error(`parent destination "${parentSlug}" not found`);
+            payload.parentDestinationId = parent._id;
+          }
+        }
+
+        Object.keys(payload).forEach(
+          (k) => payload[k] === undefined && delete payload[k],
+        );
+
+        const dto = plainToInstance(CreateDestinationDto, payload);
+        const errors = await validate(dto, {
+          whitelist: true,
+          forbidNonWhitelisted: true,
+        });
+        if (errors.length) {
+          const msgs = errors.flatMap((e) => Object.values(e.constraints || {}));
+          throw new Error(msgs.join('; '));
+        }
+
+        if (seenSlugs.has(slug)) {
+          results.push({ row: rowNum, status: 'skipped', label, message: `duplicate slug "${slug}" earlier in file` });
+          continue;
+        }
+        const existing = await this.destinationModel.findOne({ slug }).select('_id').exec();
+        if (existing) {
+          seenSlugs.set(slug, existing._id);
+          results.push({ row: rowNum, status: 'skipped', label, id: existing._id, message: `slug "${slug}" already exists` });
+          continue;
+        }
+
+        if (dryRun) {
+          seenSlugs.set(slug, '');
+          results.push({ row: rowNum, status: 'valid', label });
+          continue;
+        }
+
+        const created = await this.destinationModel.create(payload);
+        seenSlugs.set(slug, created._id);
+        results.push({ row: rowNum, status: 'created', label, id: created._id });
+      } catch (err: any) {
+        results.push({ row: rowNum, status: 'error', label, message: this.errMsg(err) });
+      }
+    }
+    return this.summarize('destinations', dryRun, results);
+  }
+
+  // ==================== TRIPS ====================
+
+  async importTrips(rawRows: RawRow[], dryRun: boolean): Promise<ImportSummary> {
+    const results: ImportRowResult[] = [];
+    const userCache = new Map<string, string | null>();
+    const destCache = new Map<string, string | null>();
+
+    const findUser = async (key: string, byEmail: boolean) => {
+      const ck = `${byEmail ? 'e' : 'i'}:${key}`;
+      if (!userCache.has(ck)) {
+        const u = await this.userModel
+          .findOne(byEmail ? { email: key.toLowerCase() } : { _id: key })
+          .select('_id')
+          .exec();
+        userCache.set(ck, u ? u._id : null);
+      }
+      return userCache.get(ck);
+    };
+    const findDest = async (key: string, bySlug: boolean) => {
+      const ck = `${bySlug ? 's' : 'i'}:${key}`;
+      if (!destCache.has(ck)) {
+        const d = await this.destinationModel
+          .findOne(bySlug ? { slug: key.toLowerCase() } : { _id: key })
+          .select('_id')
+          .exec();
+        destCache.set(ck, d ? d._id : null);
+      }
+      return destCache.get(ck);
+    };
+
+    for (const raw of rawRows) {
+      const rowNum = Number(raw.__row);
+      const r = this.pick('trips', raw);
+      const label = this.str(r.name);
+      try {
+        if (!label) throw new Error('name is required');
+
+        const ownerEmail = this.str(r.ownerEmail);
+        const ownerIdIn = this.str(r.ownerId);
+        if (!ownerEmail && !ownerIdIn) throw new Error('ownerEmail or ownerId is required');
+        const ownerId = ownerIdIn
+          ? await findUser(ownerIdIn, false)
+          : await findUser(ownerEmail!, true);
+        if (!ownerId) throw new Error(`owner "${ownerIdIn || ownerEmail}" not found`);
+
+        const destSlug = this.str(r.destinationSlug);
+        const destIdIn = this.str(r.destinationId);
+        if (!destSlug && !destIdIn) throw new Error('destinationSlug or destinationId is required');
+        const destinationId = destIdIn
+          ? await findDest(destIdIn, false)
+          : await findDest(destSlug!, true);
+        if (!destinationId) throw new Error(`destination "${destIdIn || destSlug}" not found`);
+
+        const startDate = this.date(r.startDate, 'startDate');
+        const endDate = this.date(r.endDate, 'endDate');
+        if (!startDate) throw new Error('startDate is required');
+        if (!endDate) throw new Error('endDate is required');
+        if (endDate < startDate) throw new Error('endDate must be on or after startDate');
+
+        const budgetAmount = this.num(r.budgetAmount, 'budgetAmount') ?? 0;
+        if (budgetAmount < 0) throw new Error('budgetAmount cannot be negative');
+        const budgetCurrency = (this.str(r.budgetCurrency) || 'USD').toUpperCase();
+        if (!/^[A-Z]{3}$/.test(budgetCurrency)) throw new Error('budgetCurrency must be a 3-letter code');
+        const travelersCount = this.num(r.travelersCount, 'travelersCount') ?? 1;
+        if (!Number.isInteger(travelersCount) || travelersCount < 1) {
+          throw new Error('travelersCount must be a whole number of at least 1');
+        }
+        const status = this.enumVal(r.status, TripStatus, 'status') || TripStatus.PLANNING;
+
+        if (dryRun) {
+          results.push({ row: rowNum, status: 'valid', label });
+          continue;
+        }
+
+        const trip = await this.tripModel.create({
+          ownerId,
+          destinationId,
+          name: label,
+          description: this.str(r.description) || '',
+          startDate,
+          endDate,
+          budgetAmount,
+          budgetCurrency,
+          travelersCount,
+          status,
+        });
+        await this.tripMemberModel.create({
+          tripId: trip._id,
+          userId: ownerId,
+          role: TripRole.OWNER,
+          invitationStatus: InvitationStatus.ACCEPTED,
+          canInvite: true,
+        });
+        results.push({ row: rowNum, status: 'created', label, id: trip._id });
+      } catch (err: any) {
+        results.push({ row: rowNum, status: 'error', label, message: this.errMsg(err) });
+      }
+    }
+    return this.summarize('trips', dryRun, results);
+  }
+
+  // ==================== ITINERARIES ====================
+
+  async importItineraries(
+    rawRows: RawRow[],
+    dryRun: boolean,
+    fixedTripId?: string,
+  ): Promise<ImportSummary> {
+    const results: ImportRowResult[] = [];
+    const tripCache = new Map<string, { id: string; currency: string } | string>();
+    // tripId:dayNumber -> dayId ('' for days that would be created in a dry run)
+    const dayCache = new Map<string, string>();
+    const orderCache = new Map<string, number>(); // dayId -> last displayOrder
+
+    if (fixedTripId) {
+      const exists = await this.tripModel.exists({ _id: fixedTripId, deletedAt: null });
+      if (!exists) throw new BadRequestException('Trip not found');
+    }
+
+    const resolveTrip = async (id?: string, name?: string) => {
+      const ck = id ? `i:${id}` : `n:${name}`;
+      if (!tripCache.has(ck)) {
+        if (id) {
+          const t = await this.tripModel
+            .findOne({ _id: id, deletedAt: null })
+            .select('_id budgetCurrency')
+            .exec();
+          tripCache.set(ck, t ? { id: t._id, currency: t.budgetCurrency } : `trip "${id}" not found`);
+        } else {
+          const ts = await this.tripModel
+            .find({ name, deletedAt: null })
+            .select('_id budgetCurrency')
+            .limit(2)
+            .exec();
+          tripCache.set(
+            ck,
+            ts.length === 1
+              ? { id: ts[0]._id, currency: ts[0].budgetCurrency }
+              : ts.length === 0
+                ? `trip named "${name}" not found`
+                : `more than one trip is named "${name}"; use tripId instead`,
+          );
+        }
+      }
+      const res = tripCache.get(ck)!;
+      if (typeof res === 'string') throw new Error(res);
+      return res;
+    };
+
+    for (const raw of rawRows) {
+      const rowNum = Number(raw.__row);
+      const r = this.pick('itineraries', raw);
+      const itemName = this.str(r.itemName);
+      let label = itemName;
+      try {
+        const tripIdIn = fixedTripId || this.str(r.tripId);
+        const tripNameIn = this.str(r.tripName);
+        if (!tripIdIn && !tripNameIn) throw new Error('tripId or tripName is required');
+        const trip = await resolveTrip(tripIdIn, tripIdIn ? undefined : tripNameIn);
+
+        const dayNumber = this.num(r.dayNumber, 'dayNumber');
+        if (dayNumber === undefined) throw new Error('dayNumber is required');
+        if (!Number.isInteger(dayNumber) || dayNumber < 1) {
+          throw new Error('dayNumber must be a whole number of at least 1');
+        }
+        const dayTitle = this.str(r.dayTitle) || `Day ${dayNumber}`;
+        const dayDate = this.date(r.dayDate, 'dayDate');
+        label = itemName ? `Day ${dayNumber}: ${itemName}` : `Day ${dayNumber}: ${dayTitle}`;
+
+        const itemType =
+          this.enumVal(r.itemType, ItineraryItemType, 'itemType') ||
+          ItineraryItemType.ACTIVITY;
+        const startTime = this.time(r.startTime, 'startTime');
+        const endTime = this.time(r.endTime, 'endTime');
+        const durationMinutes = this.num(r.durationMinutes, 'durationMinutes');
+        const latitude = this.num(r.latitude, 'latitude');
+        const longitude = this.num(r.longitude, 'longitude');
+        if (latitude !== undefined && (latitude < -90 || latitude > 90)) throw new Error('latitude must be between -90 and 90');
+        if (longitude !== undefined && (longitude < -180 || longitude > 180)) throw new Error('longitude must be between -180 and 180');
+        const estimatedCost = this.num(r.estimatedCost, 'estimatedCost') ?? 0;
+        if (estimatedCost < 0) throw new Error('estimatedCost cannot be negative');
+        const currency = (this.str(r.currency) || trip.currency || 'USD').toUpperCase();
+        if (!/^[A-Z]{3}$/.test(currency)) throw new Error('currency must be a 3-letter code');
+
+        // Find or create the day
+        const dayKey = `${trip.id}:${dayNumber}`;
+        let dayId = dayCache.get(dayKey);
+        let dayCreated = false;
+        if (dayId === undefined) {
+          const existing = await this.dayModel
+            .findOne({ tripId: trip.id, dayNumber })
+            .select('_id')
+            .exec();
+          if (existing) {
+            dayId = existing._id;
+          } else if (dryRun) {
+            dayId = '';
+            dayCreated = true;
+          } else {
+            const day = await this.dayModel.create({
+              tripId: trip.id,
+              dayNumber,
+              title: dayTitle,
+              date: dayDate || null,
+              description: this.str(r.dayDescription) || '',
+            });
+            dayId = day._id;
+            dayCreated = true;
+          }
+          dayCache.set(dayKey, dayId);
+        }
+
+        if (!itemName) {
+          results.push({
+            row: rowNum,
+            status: dayCreated ? (dryRun ? 'valid' : 'created') : 'skipped',
+            label,
+            id: dayId || undefined,
+            message: dayCreated ? 'day only' : 'day already exists, no item on this row',
+          });
+          continue;
+        }
+
+        if (dryRun) {
+          results.push({ row: rowNum, status: 'valid', label });
+          continue;
+        }
+
+        let order = orderCache.get(dayId);
+        if (order === undefined) {
+          const last = await this.itemModel
+            .findOne({ itineraryDayId: dayId })
+            .sort({ displayOrder: -1 })
+            .select('displayOrder')
+            .exec();
+          order = last?.displayOrder || 0;
+        }
+        order += 1;
+        orderCache.set(dayId, order);
+
+        const item = await this.itemModel.create({
+          tripId: trip.id,
+          itineraryDayId: dayId,
+          name: itemName,
+          type: itemType,
+          description: this.str(r.description) || '',
+          startTime: startTime || null,
+          endTime: endTime || null,
+          durationMinutes: durationMinutes ?? null,
+          locationName: this.str(r.locationName) || null,
+          latitude: latitude ?? null,
+          longitude: longitude ?? null,
+          notes: this.str(r.notes) || '',
+          estimatedCost,
+          currency,
+          displayOrder: order,
+        });
+        results.push({ row: rowNum, status: 'created', label, id: item._id });
+      } catch (err: any) {
+        results.push({ row: rowNum, status: 'error', label, message: this.errMsg(err) });
+      }
+    }
+    return this.summarize('itineraries', dryRun, results);
+  }
+
+  private errMsg(err: any): string {
+    if (err?.code === 11000) return 'duplicate record already exists';
+    if (err?.name === 'ValidationError' && err.errors) {
+      return Object.values(err.errors)
+        .map((e: any) => e.message)
+        .join('; ');
+    }
+    return err?.message || 'Unknown error';
+  }
+}

@@ -1,4 +1,5 @@
 import {
+  BadRequestException,
   Body,
   ConflictException,
   Controller,
@@ -10,10 +11,16 @@ import {
   Post,
   Put,
   Query,
+  Res,
+  UploadedFile,
+  UseInterceptors,
 } from '@nestjs/common';
+import { FileInterceptor } from '@nestjs/platform-express';
 import { InjectModel } from '@nestjs/mongoose';
 import {
   ApiBearerAuth,
+  ApiBody,
+  ApiConsumes,
   ApiOperation,
   ApiProperty,
   ApiPropertyOptional,
@@ -103,6 +110,33 @@ import {
   UpdatePlaceDto,
 } from '../places/dto/places.dto';
 import { PlacesService } from '../places/places.service';
+import { memoryStorage } from 'multer';
+import {
+  AdminImportService,
+  IMPORT_ENTITIES,
+  ImportEntity,
+} from './admin-import.service';
+
+const IMPORT_FILE_INTERCEPTOR = FileInterceptor('file', {
+  storage: memoryStorage(),
+  limits: { fileSize: 5 * 1024 * 1024 },
+  fileFilter: (_req, file, cb) => {
+    if (!/\.(csv|txt|xlsx)$/i.test(file.originalname || '')) {
+      return cb(
+        new BadRequestException('Only .csv and .xlsx files can be imported'),
+        false,
+      );
+    }
+    cb(null, true);
+  },
+});
+
+const IMPORT_BODY_SCHEMA = {
+  schema: {
+    type: 'object',
+    properties: { file: { type: 'string', format: 'binary' } },
+  },
+};
 
 export class UpdateUserStatusDto {
   @ApiProperty({ enum: AccountStatus, example: AccountStatus.ACTIVE })
@@ -290,6 +324,7 @@ export class AdminController {
     private readonly auditLogModel: Model<AuditLogDocument>,
     private readonly destinationsService: DestinationsService,
     private readonly placesService: PlacesService,
+    private readonly importService: AdminImportService,
   ) {}
 
   private async logAdminAction(
@@ -843,6 +878,127 @@ export class AdminController {
   ) {
     await this.expenseModel.deleteOne({ _id: expenseId, tripId });
     return { id: expenseId, deleted: true };
+  }
+
+  // ==================== BULK IMPORT (CSV / EXCEL) ====================
+  @Get('import/templates/:entity')
+  @ApiOperation({
+    summary:
+      'Download a CSV or Excel import template for destinations, trips or itineraries (Admin only)',
+  })
+  async downloadImportTemplate(
+    @Param('entity') entity: string,
+    @Query('format') format: string,
+    @Res() res: any,
+  ) {
+    const ent = this.assertImportEntity(entity);
+    const fmt = format === 'csv' ? 'csv' : 'xlsx';
+    const file = await this.importService.buildTemplate(ent, fmt);
+    res.setHeader('Content-Type', file.contentType);
+    res.setHeader(
+      'Content-Disposition',
+      `attachment; filename="${file.filename}"`,
+    );
+    res.send(file.buffer);
+  }
+
+  @Post('import/destinations')
+  @ResponseMessage('Destinations import processed')
+  @ApiOperation({
+    summary:
+      'Bulk-create destinations from a CSV or Excel file. Pass dryRun=true to validate only (Admin only)',
+  })
+  @ApiConsumes('multipart/form-data')
+  @ApiBody(IMPORT_BODY_SCHEMA)
+  @UseInterceptors(IMPORT_FILE_INTERCEPTOR)
+  async importDestinations(
+    @CurrentUser('id') adminId: string,
+    @UploadedFile() file: Express.Multer.File,
+    @Query('dryRun') dryRun?: string,
+  ) {
+    const rows = await this.importService.parseFile(file);
+    const result = await this.importService.importDestinations(
+      rows,
+      dryRun === 'true',
+    );
+    await this.logImport(adminId, result, file);
+    return result;
+  }
+
+  @Post('import/trips')
+  @ResponseMessage('Trips import processed')
+  @ApiOperation({
+    summary:
+      'Bulk-create trips from a CSV or Excel file. Pass dryRun=true to validate only (Admin only)',
+  })
+  @ApiConsumes('multipart/form-data')
+  @ApiBody(IMPORT_BODY_SCHEMA)
+  @UseInterceptors(IMPORT_FILE_INTERCEPTOR)
+  async importTrips(
+    @CurrentUser('id') adminId: string,
+    @UploadedFile() file: Express.Multer.File,
+    @Query('dryRun') dryRun?: string,
+  ) {
+    const rows = await this.importService.parseFile(file);
+    const result = await this.importService.importTrips(rows, dryRun === 'true');
+    await this.logImport(adminId, result, file);
+    return result;
+  }
+
+  @Post('import/itineraries')
+  @ResponseMessage('Itinerary import processed')
+  @ApiOperation({
+    summary:
+      'Bulk-create itinerary days and items from a CSV or Excel file. Optional tripId applies every row to one trip; dryRun=true validates only (Admin only)',
+  })
+  @ApiConsumes('multipart/form-data')
+  @ApiBody(IMPORT_BODY_SCHEMA)
+  @UseInterceptors(IMPORT_FILE_INTERCEPTOR)
+  async importItineraries(
+    @CurrentUser('id') adminId: string,
+    @UploadedFile() file: Express.Multer.File,
+    @Query('dryRun') dryRun?: string,
+    @Query('tripId') tripId?: string,
+  ) {
+    const rows = await this.importService.parseFile(file);
+    const result = await this.importService.importItineraries(
+      rows,
+      dryRun === 'true',
+      tripId || undefined,
+    );
+    await this.logImport(adminId, result, file, tripId);
+    return result;
+  }
+
+  private assertImportEntity(entity: string): ImportEntity {
+    if (!IMPORT_ENTITIES.includes(entity as ImportEntity)) {
+      throw new NotFoundException(
+        `Unknown import type. Use one of: ${IMPORT_ENTITIES.join(', ')}`,
+      );
+    }
+    return entity as ImportEntity;
+  }
+
+  private async logImport(
+    adminId: string,
+    result: { entity: string; dryRun: boolean; created: number; skipped: number; failed: number; totalRows: number },
+    file: Express.Multer.File,
+    tripId?: string,
+  ) {
+    if (result.dryRun || result.created === 0) return;
+    await this.logAdminAction(
+      adminId,
+      `${result.entity.toUpperCase()}_IMPORTED`,
+      result.entity === 'itineraries' && tripId ? 'TRIP' : 'IMPORT',
+      tripId || result.entity,
+      {
+        fileName: file?.originalname,
+        totalRows: result.totalRows,
+        created: result.created,
+        skipped: result.skipped,
+        failed: result.failed,
+      },
+    );
   }
 
   // ==================== NOTIFICATIONS CRUD ====================
