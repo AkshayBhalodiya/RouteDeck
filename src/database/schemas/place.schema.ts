@@ -62,15 +62,6 @@ export class Place {
   @Prop({ type: Number, default: 60 })
   estimatedVisitMinutes: number;
 
-  @Prop({ type: Boolean, default: false })
-  ticketRequired: boolean;
-
-  @Prop({ type: Number, default: null })
-  ticketPrice: number | null;
-
-  @Prop({ type: String, default: 'USD', uppercase: true, maxlength: 3 })
-  localCurrency: string;
-
   @Prop({ type: Object, default: null })
   openingHours: Record<string, any> | null;
 
@@ -101,6 +92,22 @@ export class Place {
 export const PlaceSchema = SchemaFactory.createForClass(Place);
 PlaceSchema.index({ location: '2dsphere' });
 PlaceSchema.index({ name: 'text', description: 'text' });
+
+// Fields that places no longer have. Older documents may still store them
+// (until `npm run migrate:remove-place-ticket-fields` is run), so keep them
+// out of every API response.
+export const REMOVED_PLACE_FIELDS = ['ticketRequired', 'ticketPrice', 'localCurrency'];
+for (const key of ['toJSON', 'toObject'] as const) {
+  const base = baseSchemaOptions[key] as any;
+  PlaceSchema.set(key, {
+    ...base,
+    transform: (doc: any, ret: any, opts: any) => {
+      const out = base.transform(doc, ret, opts);
+      REMOVED_PLACE_FIELDS.forEach((f) => delete out[f]);
+      return out;
+    },
+  });
+}
 
 PlaceSchema.pre('save', function (next) {
   if (

@@ -2,14 +2,12 @@ import { ApiProperty, ApiPropertyOptional, PartialType } from '@nestjs/swagger';
 import { Type } from 'class-transformer';
 import {
   IsArray,
-  IsBoolean,
   IsEnum,
   IsNotEmpty,
   IsNumber,
   IsObject,
   IsOptional,
   IsString,
-  Length,
   Max,
   Min,
 } from 'class-validator';
@@ -122,23 +120,6 @@ export class CreatePlaceDto {
   @IsNumber()
   @Min(1)
   estimatedVisitMinutes?: number;
-
-  @ApiPropertyOptional({ example: false })
-  @IsOptional()
-  @IsBoolean()
-  ticketRequired?: boolean;
-
-  @ApiPropertyOptional({ example: 0 })
-  @IsOptional()
-  @IsNumber()
-  @Min(0)
-  ticketPrice?: number;
-
-  @ApiPropertyOptional({ example: 'INR' })
-  @IsOptional()
-  @IsString()
-  @Length(3, 3)
-  localCurrency?: string;
 
   @ApiPropertyOptional({ type: Object })
   @IsOptional()

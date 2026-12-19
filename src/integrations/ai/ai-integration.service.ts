@@ -18,8 +18,6 @@ export interface AiItineraryContext {
     category: string;
     description: string;
     estimatedVisitMinutes: number;
-    ticketPrice: number | null;
-    localCurrency: string;
   }>;
 }
 
@@ -131,8 +129,8 @@ export class AiIntegrationService {
           startTime: `${String(startHour).padStart(2, '0')}:00`,
           endTime: `${String(Math.min(22, endHour)).padStart(2, '0')}:00`,
           estimatedCost: {
-            amount: p.ticketPrice ?? 0,
-            currency: p.localCurrency || ctx.budgetCurrency || 'USD',
+            amount: 0,
+            currency: ctx.localCurrency || ctx.budgetCurrency || 'USD',
           },
           reason: `Matches ${ctx.travelStyle.join(', ') || 'your'} preferences (${p.category})`,
         });

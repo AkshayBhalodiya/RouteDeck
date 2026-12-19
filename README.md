@@ -46,3 +46,13 @@ a **Validate** step that checks every row without saving, and a per-row report o
 | `POST /api/v1/admin/import/itineraries` | One row per item; missing days are created; `placeSlug` links an item to a place. Optional `?tripId=` applies all rows to one trip |
 
 All import endpoints accept `?dryRun=true` to validate without writing.
+
+## Removed place fields: `ticketRequired`, `ticketPrice`, `localCurrency`
+
+Places no longer have ticket or currency fields (destinations keep their `localCurrency`). The API stops returning them
+and rejects them on create/update. To also delete them from documents already stored in MongoDB, run once
+(with `MONGO_URI` pointing at the database):
+
+```bash
+npm run migrate:remove-place-ticket-fields
+```
