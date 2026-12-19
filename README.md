@@ -31,17 +31,18 @@ RouteDeck is an AI-powered travel-planning REST API backend built with **Node.js
 
 ## Admin bulk import (CSV / Excel)
 
-The Admin Console (`/admin/`) can create destinations, trips and itineraries from a `.csv` or `.xlsx` file
-(max 5 MB, 2000 rows). Use **Import CSV / Excel** on the Destinations tab, **Import Trips** / **Import Itineraries**
+The Admin Console (`/admin/`) can create destinations, places & attractions, trips and itineraries from a `.csv` or `.xlsx` file
+(max 5 MB, 2000 rows). Use **Import CSV / Excel** on the Destinations and Places tabs, **Import Trips** / **Import Itineraries**
 on the Trips tab, or **Import CSV / Excel** inside a trip's *Manage* dialog to load an itinerary into that trip.
 Each import dialog offers a downloadable template (Excel templates include a *Help* sheet that explains every column),
 a **Validate** step that checks every row without saving, and a per-row report of what was created, skipped or rejected.
 
 | Endpoint | Purpose |
 | --- | --- |
-| `GET /api/v1/admin/import/templates/:entity?format=xlsx\|csv` | Template for `destinations`, `trips` or `itineraries` |
+| `GET /api/v1/admin/import/templates/:entity?format=xlsx\|csv` | Template for `destinations`, `places`, `trips` or `itineraries` |
 | `POST /api/v1/admin/import/destinations` | Multipart `file`; rows whose slug already exists are skipped |
+| `POST /api/v1/admin/import/places` | Destination by `destinationSlug`/`destinationId`; rows whose slug already exists are skipped |
 | `POST /api/v1/admin/import/trips` | Owner by `ownerEmail`/`ownerId`, destination by `destinationSlug`/`destinationId` |
-| `POST /api/v1/admin/import/itineraries` | One row per item; missing days are created. Optional `?tripId=` applies all rows to one trip |
+| `POST /api/v1/admin/import/itineraries` | One row per item; missing days are created; `placeSlug` links an item to a place. Optional `?tripId=` applies all rows to one trip |
 
 All import endpoints accept `?dryRun=true` to validate without writing.
