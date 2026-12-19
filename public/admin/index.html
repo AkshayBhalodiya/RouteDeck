@@ -400,6 +400,15 @@
           <div class="form-group"><label for="place-lon">Longitude</label><input id="place-lon" type="number" step="any" required /></div>
         </div>
         <div class="form-group"><label for="place-desc">Description</label><textarea id="place-desc" rows="2"></textarea></div>
+        <div class="form-group">
+          <label for="place-image-url">Images <span id="place-images-count" class="label-hint"></span></label>
+          <div id="place-images-list" class="image-list"></div>
+          <div class="image-add-row">
+            <input id="place-image-url" type="url" placeholder="Paste an image URL (https://…) and press Enter" />
+            <button type="button" id="place-image-add" class="btn btn-secondary btn-sm">Add</button>
+          </div>
+          <small class="field-hint">The first image is the cover. Paste several URLs at once (one per line or separated by spaces) to add them all.</small>
+        </div>
         <button type="submit" class="btn btn-primary btn-full">Save Place</button>
       </form>
     </div>

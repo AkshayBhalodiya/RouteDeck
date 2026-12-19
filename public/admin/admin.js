@@ -5,6 +5,7 @@ let placesCache = [];
 let usersCache = [];
 let tripsCache = [];
 let currentManagedTripId = '';
+let placeImages = [];
 
 const $ = (id) => document.getElementById(id);
 
@@ -211,7 +212,16 @@ function renderPlaces() {
         .map(
           (p) => `
       <tr>
-        <td><strong>${escapeHtml(p.name)}</strong><br/><small style="color:var(--muted)">${escapeHtml(p.slug)}</small></td>
+        <td>
+          <div class="name-with-thumb">
+            ${
+              p.images && p.images.length
+                ? `<img class="table-thumb" src="${escapeHtml(p.images[0])}" alt="" loading="lazy" onerror="this.replaceWith(Object.assign(document.createElement('span'), { className: 'table-thumb table-thumb-empty', textContent: '!', title: 'Cover image could not be loaded' }))" />`
+                : '<span class="table-thumb table-thumb-empty" title="No images">—</span>'
+            }
+            <div><strong>${escapeHtml(p.name)}</strong><br/><small style="color:var(--muted)">${escapeHtml(p.slug)}${p.images && p.images.length > 1 ? ` · ${p.images.length} images` : ''}</small></div>
+          </div>
+        </td>
         <td>${escapeHtml(p.category)}</td>
         <td>${escapeHtml(destMap.get(p.destinationId) || p.destinationId)}</td>
         <td>${p.rating ?? '-'}</td>
@@ -515,7 +525,53 @@ async function openPlaceModal(place = null) {
   $('place-lat').value = place?.latitude ?? '';
   $('place-lon').value = place?.longitude ?? '';
   $('place-desc').value = place?.description || '';
+  placeImages = Array.isArray(place?.images) ? [...place.images] : [];
+  $('place-image-url').value = '';
+  renderPlaceImages();
   $('place-modal').classList.remove('hidden');
+}
+
+function renderPlaceImages() {
+  $('place-images-count').textContent = placeImages.length ? `(${placeImages.length})` : '';
+  $('place-images-list').innerHTML = placeImages.length
+    ? placeImages
+        .map(
+          (url, i) => `
+      <div class="image-tile${i === 0 ? ' is-cover' : ''}">
+        <img src="${escapeHtml(url)}" alt="" loading="lazy" onerror="this.parentElement.classList.add('broken')" />
+        <span class="image-broken-label">Can't load</span>
+        ${i === 0 ? '<span class="image-cover-badge">Cover</span>' : ''}
+        <div class="image-tile-actions">
+          ${i > 0 ? `<button type="button" title="Make cover" data-img-cover="${i}">★</button>` : ''}
+          ${i > 0 ? `<button type="button" title="Move left" data-img-left="${i}">‹</button>` : ''}
+          ${i < placeImages.length - 1 ? `<button type="button" title="Move right" data-img-right="${i}">›</button>` : ''}
+          <button type="button" title="Remove" data-img-remove="${i}">✕</button>
+        </div>
+      </div>`,
+        )
+        .join('')
+    : '<div class="image-list-empty">No images yet</div>';
+}
+
+function addPlaceImagesFromInput() {
+  const parts = $('place-image-url').value.split(/[\s,]+/).map((s) => s.trim()).filter(Boolean);
+  if (!parts.length) return;
+  const invalid = [];
+  let added = 0;
+  for (const url of parts) {
+    if (!/^https?:\/\/\S+$/i.test(url)) {
+      invalid.push(url);
+      continue;
+    }
+    if (!placeImages.includes(url)) {
+      placeImages.push(url);
+      added++;
+    }
+  }
+  $('place-image-url').value = invalid.join('\n');
+  renderPlaceImages();
+  if (invalid.length) showToast('Image URLs must start with http:// or https://', true);
+  else if (!added) showToast('That image is already added', true);
 }
 
 async function openTripModal(trip = null) {
@@ -660,7 +716,12 @@ $('place-form').addEventListener('submit', async (e) => {
     latitude: parseFloat($('place-lat').value),
     longitude: parseFloat($('place-lon').value),
     description: $('place-desc').value.trim(),
+    images: placeImages,
   };
+  if ($('place-image-url').value.trim()) {
+    showToast('Click "Add" to add the pasted image URL, or clear the field', true);
+    return;
+  }
   try {
     if (id) {
       await api(`/admin/places/${id}`, { method: 'PUT', body: JSON.stringify(payload) });
@@ -674,6 +735,25 @@ $('place-form').addEventListener('submit', async (e) => {
   } catch (err) {
     showToast(err.message);
   }
+});
+
+$('place-image-add').addEventListener('click', addPlaceImagesFromInput);
+$('place-image-url').addEventListener('keydown', (e) => {
+  if (e.key === 'Enter') {
+    e.preventDefault();
+    addPlaceImagesFromInput();
+  }
+});
+$('place-images-list').addEventListener('click', (e) => {
+  const btn = e.target.closest('button');
+  if (!btn) return;
+  const ds = btn.dataset;
+  const move = (from, to) => placeImages.splice(to, 0, placeImages.splice(from, 1)[0]);
+  if (ds.imgRemove !== undefined) placeImages.splice(Number(ds.imgRemove), 1);
+  if (ds.imgCover !== undefined) move(Number(ds.imgCover), 0);
+  if (ds.imgLeft !== undefined) move(Number(ds.imgLeft), Number(ds.imgLeft) - 1);
+  if (ds.imgRight !== undefined) move(Number(ds.imgRight), Number(ds.imgRight) + 1);
+  renderPlaceImages();
 });
 
 $('add-user-btn').addEventListener('click', () => $('user-modal').classList.remove('hidden'));
