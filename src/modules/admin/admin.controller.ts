@@ -884,7 +884,7 @@ export class AdminController {
   @Get('import/templates/:entity')
   @ApiOperation({
     summary:
-      'Download a CSV or Excel import template for destinations, trips or itineraries (Admin only)',
+      'Download a CSV or Excel import template for destinations, places, trips or itineraries (Admin only)',
   })
   async downloadImportTemplate(
     @Param('entity') entity: string,
@@ -921,6 +921,26 @@ export class AdminController {
       rows,
       dryRun === 'true',
     );
+    await this.logImport(adminId, result, file);
+    return result;
+  }
+
+  @Post('import/places')
+  @ResponseMessage('Places import processed')
+  @ApiOperation({
+    summary:
+      'Bulk-create places & attractions from a CSV or Excel file. Pass dryRun=true to validate only (Admin only)',
+  })
+  @ApiConsumes('multipart/form-data')
+  @ApiBody(IMPORT_BODY_SCHEMA)
+  @UseInterceptors(IMPORT_FILE_INTERCEPTOR)
+  async importPlaces(
+    @CurrentUser('id') adminId: string,
+    @UploadedFile() file: Express.Multer.File,
+    @Query('dryRun') dryRun?: string,
+  ) {
+    const rows = await this.importService.parseFile(file);
+    const result = await this.importService.importPlaces(rows, dryRun === 'true');
     await this.logImport(adminId, result, file);
     return result;
   }

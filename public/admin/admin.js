@@ -963,6 +963,13 @@ const IMPORT_CONFIG = {
       'Rows whose slug already exists are skipped.',
     after: () => loadDestinations(),
   },
+  places: {
+    title: 'Import Places & Attractions',
+    desc:
+      'Create many places at once. Required columns: name, destinationSlug (or destinationId), category, latitude, longitude. ' +
+      'Rows whose slug already exists are skipped.',
+    after: () => loadPlaces(),
+  },
   trips: {
     title: 'Import Trips',
     desc:
@@ -972,7 +979,7 @@ const IMPORT_CONFIG = {
   itineraries: {
     title: 'Import Itineraries',
     desc:
-      'Add itinerary days and items. One row per item: tripId (or exact tripName), dayNumber, dayTitle, itemName, itemType, startTime, endTime… ' +
+      'Add itinerary days and items. One row per item: tripId (or exact tripName), dayNumber, dayTitle, itemName or placeSlug, itemType, startTime, endTime… ' +
       'Days that do not exist yet are created automatically.',
     after: () => {
       loadTrips();

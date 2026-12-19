@@ -9,6 +9,7 @@ import {
   EntityStatus,
   InvitationStatus,
   ItineraryItemType,
+  PlaceCategory,
   TripRole,
   TripStatus,
 } from '../../common/enums';
@@ -24,6 +25,7 @@ import {
   ItineraryItem,
   ItineraryItemDocument,
 } from '../../database/schemas/itinerary-item.schema';
+import { Place, PlaceDocument } from '../../database/schemas/place.schema';
 import {
   TripMember,
   TripMemberDocument,
@@ -31,11 +33,13 @@ import {
 import { Trip, TripDocument } from '../../database/schemas/trip.schema';
 import { User, UserDocument } from '../../database/schemas/user.schema';
 import { CreateDestinationDto } from '../destinations/dto/destinations.dto';
+import { CreatePlaceDto } from '../places/dto/places.dto';
 
-export type ImportEntity = 'destinations' | 'trips' | 'itineraries';
+export type ImportEntity = 'destinations' | 'places' | 'trips' | 'itineraries';
 
 export const IMPORT_ENTITIES: ImportEntity[] = [
   'destinations',
+  'places',
   'trips',
   'itineraries',
 ];
@@ -88,6 +92,27 @@ const COLUMNS: Record<ImportEntity, Record<string, string[]>> = {
     featured: ['featured'],
     status: ['status'],
   },
+  places: {
+    name: ['name', 'placename', 'place'],
+    slug: ['slug'],
+    destinationSlug: ['destinationslug', 'destination'],
+    destinationId: ['destinationid'],
+    category: ['category', 'type'],
+    description: ['description'],
+    address: ['address'],
+    latitude: ['latitude', 'lat'],
+    longitude: ['longitude', 'lng', 'lon', 'long'],
+    images: ['images', 'imageurls', 'image', 'imageurl', 'gallery'],
+    rating: ['rating'],
+    estimatedVisitMinutes: ['estimatedvisitminutes', 'visitminutes', 'duration', 'durationminutes'],
+    ticketRequired: ['ticketrequired', 'ticket'],
+    ticketPrice: ['ticketprice', 'price'],
+    localCurrency: ['localcurrency', 'currency'],
+    openingHours: ['openinghours', 'hours', 'timings'],
+    website: ['website', 'url'],
+    contactInfo: ['contactinfo', 'contact', 'phone'],
+    status: ['status'],
+  },
   trips: {
     name: ['name', 'tripname', 'trip'],
     ownerEmail: ['owneremail', 'email', 'useremail'],
@@ -111,6 +136,7 @@ const COLUMNS: Record<ImportEntity, Record<string, string[]>> = {
     dayDescription: ['daydescription'],
     itemName: ['itemname', 'activity', 'item', 'name', 'place'],
     itemType: ['itemtype', 'type'],
+    placeSlug: ['placeslug'],
     startTime: ['starttime'],
     endTime: ['endtime'],
     durationMinutes: ['durationminutes', 'duration'],
@@ -145,6 +171,50 @@ const TEMPLATE_SAMPLES: Record<ImportEntity, Record<string, any>[]> = {
       status: 'ACTIVE',
     },
   ],
+  places: [
+    {
+      name: 'Baga Beach',
+      slug: 'baga-beach',
+      destinationSlug: 'goa',
+      destinationId: '',
+      category: 'BEACH',
+      description: 'Popular beach in North Goa',
+      address: 'Baga, North Goa, India',
+      latitude: 15.5553,
+      longitude: 73.7517,
+      images: 'https://cdn.example.com/baga-1.jpg|https://cdn.example.com/baga-2.jpg',
+      rating: 4.4,
+      estimatedVisitMinutes: 120,
+      ticketRequired: 'FALSE',
+      ticketPrice: 0,
+      localCurrency: 'INR',
+      openingHours: 'Open 24 hours',
+      website: '',
+      contactInfo: '',
+      status: 'ACTIVE',
+    },
+    {
+      name: 'Fort Aguada',
+      slug: 'fort-aguada',
+      destinationSlug: 'goa',
+      destinationId: '',
+      category: 'HISTORICAL_PLACE',
+      description: '17th-century Portuguese fort and lighthouse',
+      address: 'Candolim, Goa, India',
+      latitude: 15.4925,
+      longitude: 73.7735,
+      images: '',
+      rating: 4.5,
+      estimatedVisitMinutes: 90,
+      ticketRequired: 'TRUE',
+      ticketPrice: 25,
+      localCurrency: 'INR',
+      openingHours: '{"mon-sun":"09:30-18:00"}',
+      website: '',
+      contactInfo: '',
+      status: 'ACTIVE',
+    },
+  ],
   trips: [
     {
       name: 'Goa Beach Getaway',
@@ -171,6 +241,7 @@ const TEMPLATE_SAMPLES: Record<ImportEntity, Record<string, any>[]> = {
       dayDescription: '',
       itemName: 'Baga Beach',
       itemType: 'PLACE',
+      placeSlug: 'baga-beach',
       startTime: '09:00',
       endTime: '12:00',
       durationMinutes: 180,
@@ -191,6 +262,7 @@ const TEMPLATE_SAMPLES: Record<ImportEntity, Record<string, any>[]> = {
       dayDescription: '',
       itemName: 'Fort Aguada',
       itemType: 'ACTIVITY',
+      placeSlug: 'fort-aguada',
       startTime: '15:00',
       endTime: '17:00',
       durationMinutes: 120,
@@ -219,6 +291,7 @@ export class AdminImportService {
     @InjectModel(User.name) private readonly userModel: Model<UserDocument>,
     @InjectModel(Destination.name)
     private readonly destinationModel: Model<DestinationDocument>,
+    @InjectModel(Place.name) private readonly placeModel: Model<PlaceDocument>,
     @InjectModel(Trip.name) private readonly tripModel: Model<TripDocument>,
     @InjectModel(TripMember.name)
     private readonly tripMemberModel: Model<TripMemberDocument>,
@@ -300,6 +373,23 @@ export class AdminImportService {
         { col: 'status', note: `Optional. ${Object.values(EntityStatus).join(', ')}` },
       ];
     }
+    if (entity === 'places') {
+      return [
+        { col: 'name', note: 'Required.' },
+        { col: 'slug', note: 'Optional. Generated from name when empty. Must be unique.' },
+        { col: 'destinationSlug / destinationId', note: 'Required (one of). The destination this place belongs to.' },
+        { col: 'category', note: `Required. One of: ${Object.values(PlaceCategory).join(', ')}` },
+        { col: 'latitude / longitude', note: 'Required numbers.' },
+        { col: 'images', note: 'Optional. Multiple URLs separated by | or ;' },
+        { col: 'rating', note: 'Optional. 0 to 5.' },
+        { col: 'estimatedVisitMinutes', note: 'Optional, default 60.' },
+        { col: 'ticketRequired', note: 'Optional. TRUE/FALSE, yes/no, 1/0' },
+        { col: 'ticketPrice', note: 'Optional number.' },
+        { col: 'localCurrency', note: "Optional. Defaults to the destination's currency." },
+        { col: 'openingHours', note: 'Optional. Plain text (e.g. "09:00-18:00") or a JSON object.' },
+        { col: 'status', note: `Optional. ${Object.values(EntityStatus).join(', ')}` },
+      ];
+    }
     if (entity === 'trips') {
       return [
         { col: 'name', note: 'Required.' },
@@ -318,6 +408,7 @@ export class AdminImportService {
       { col: 'dayTitle', note: 'Optional. Used when creating the day (default "Day N").' },
       { col: 'dayDate', note: 'Optional. YYYY-MM-DD.' },
       { col: 'itemName', note: 'Optional. Leave empty to only create the day; otherwise one item per row.' },
+      { col: 'placeSlug', note: 'Optional. Links the item to an existing place (its name, location and coordinates fill in empty columns).' },
       { col: 'itemType', note: `Optional, default ACTIVITY. One of: ${Object.values(ItineraryItemType).join(', ')}` },
       { col: 'startTime / endTime', note: 'Optional. HH:mm (24h).' },
       { col: 'estimatedCost / currency', note: 'Optional. currency defaults to the trip budget currency.' },
@@ -685,6 +776,113 @@ export class AdminImportService {
     return this.summarize('destinations', dryRun, results);
   }
 
+  // ==================== PLACES ====================
+
+  async importPlaces(rawRows: RawRow[], dryRun: boolean): Promise<ImportSummary> {
+    const results: ImportRowResult[] = [];
+    const seenSlugs = new Set<string>();
+    const destCache = new Map<string, { id: string; currency: string } | null>();
+
+    const findDest = async (key: string, bySlug: boolean) => {
+      const ck = `${bySlug ? 's' : 'i'}:${key}`;
+      if (!destCache.has(ck)) {
+        const d = await this.destinationModel
+          .findOne(bySlug ? { slug: key.toLowerCase() } : { _id: key })
+          .select('_id localCurrency')
+          .exec();
+        destCache.set(ck, d ? { id: d._id, currency: d.localCurrency } : null);
+      }
+      return destCache.get(ck);
+    };
+
+    for (const raw of rawRows) {
+      const rowNum = Number(raw.__row);
+      const r = this.pick('places', raw);
+      const label = this.str(r.name);
+      try {
+        if (!label) throw new Error('name is required');
+        const slug = this.slugify(this.str(r.slug) || label);
+        if (!slug) throw new Error('slug could not be generated from name');
+
+        const destSlug = this.str(r.destinationSlug);
+        const destIdIn = this.str(r.destinationId);
+        if (!destSlug && !destIdIn) throw new Error('destinationSlug or destinationId is required');
+        const dest = destIdIn ? await findDest(destIdIn, false) : await findDest(destSlug!, true);
+        if (!dest) throw new Error(`destination "${destIdIn || destSlug}" not found`);
+
+        let openingHours: Record<string, any> | undefined;
+        const hours = this.str(r.openingHours);
+        if (hours) {
+          if (hours.startsWith('{')) {
+            try {
+              openingHours = JSON.parse(hours);
+            } catch {
+              throw new Error('openingHours is not valid JSON');
+            }
+          } else {
+            openingHours = { text: hours };
+          }
+        }
+
+        const imagesStr = this.str(r.images);
+        const payload: Record<string, any> = {
+          destinationId: dest.id,
+          name: label,
+          slug,
+          category: this.enumVal(r.category, PlaceCategory, 'category'),
+          description: this.str(r.description),
+          address: this.str(r.address),
+          latitude: this.num(r.latitude, 'latitude'),
+          longitude: this.num(r.longitude, 'longitude'),
+          images: imagesStr
+            ? imagesStr.split(/[|;\n]/).map((x) => x.trim()).filter(Boolean)
+            : undefined,
+          rating: this.num(r.rating, 'rating'),
+          estimatedVisitMinutes: this.num(r.estimatedVisitMinutes, 'estimatedVisitMinutes'),
+          ticketRequired: this.bool(r.ticketRequired, 'ticketRequired'),
+          ticketPrice: this.num(r.ticketPrice, 'ticketPrice'),
+          localCurrency: (this.str(r.localCurrency) || dest.currency || 'USD').toUpperCase(),
+          openingHours,
+          website: this.str(r.website),
+          contactInfo: this.str(r.contactInfo),
+          status: this.enumVal(r.status, EntityStatus, 'status'),
+        };
+        Object.keys(payload).forEach((k) => payload[k] === undefined && delete payload[k]);
+
+        const dto = plainToInstance(CreatePlaceDto, payload);
+        const errors = await validate(dto, { whitelist: true, forbidNonWhitelisted: true });
+        if (errors.length) {
+          throw new Error(errors.flatMap((e) => Object.values(e.constraints || {})).join('; '));
+        }
+
+        if (seenSlugs.has(slug)) {
+          results.push({ row: rowNum, status: 'skipped', label, message: `duplicate slug "${slug}" earlier in file` });
+          continue;
+        }
+        seenSlugs.add(slug);
+        const existing = await this.placeModel.findOne({ slug }).select('_id').exec();
+        if (existing) {
+          results.push({ row: rowNum, status: 'skipped', label, id: existing._id, message: `slug "${slug}" already exists` });
+          continue;
+        }
+
+        if (dryRun) {
+          results.push({ row: rowNum, status: 'valid', label });
+          continue;
+        }
+
+        const created = await this.placeModel.create({
+          ...payload,
+          location: { type: 'Point', coordinates: [payload.longitude, payload.latitude] },
+        });
+        results.push({ row: rowNum, status: 'created', label, id: created._id });
+      } catch (err: any) {
+        results.push({ row: rowNum, status: 'error', label, message: this.errMsg(err) });
+      }
+    }
+    return this.summarize('places', dryRun, results);
+  }
+
   // ==================== TRIPS ====================
 
   async importTrips(rawRows: RawRow[], dryRun: boolean): Promise<ImportSummary> {
@@ -798,6 +996,7 @@ export class AdminImportService {
     // tripId:dayNumber -> dayId ('' for days that would be created in a dry run)
     const dayCache = new Map<string, string>();
     const orderCache = new Map<string, number>(); // dayId -> last displayOrder
+    const placeCache = new Map<string, PlaceDocument | null>();
 
     if (fixedTripId) {
       const exists = await this.tripModel.exists({ _id: fixedTripId, deletedAt: null });
@@ -837,7 +1036,7 @@ export class AdminImportService {
     for (const raw of rawRows) {
       const rowNum = Number(raw.__row);
       const r = this.pick('itineraries', raw);
-      const itemName = this.str(r.itemName);
+      let itemName = this.str(r.itemName);
       let label = itemName;
       try {
         const tripIdIn = fixedTripId || this.str(r.tripId);
@@ -845,11 +1044,21 @@ export class AdminImportService {
         if (!tripIdIn && !tripNameIn) throw new Error('tripId or tripName is required');
         const trip = await resolveTrip(tripIdIn, tripIdIn ? undefined : tripNameIn);
 
+        const placeSlug = this.str(r.placeSlug)?.toLowerCase();
+        let place: PlaceDocument | null = null;
+        if (placeSlug) {
+          if (!placeCache.has(placeSlug)) {
+            placeCache.set(placeSlug, await this.placeModel.findOne({ slug: placeSlug }).exec());
+          }
+          place = placeCache.get(placeSlug)!;
+          if (!place) throw new Error(`place "${placeSlug}" not found`);
+        }
         const dayNumber = this.num(r.dayNumber, 'dayNumber');
         if (dayNumber === undefined) throw new Error('dayNumber is required');
         if (!Number.isInteger(dayNumber) || dayNumber < 1) {
           throw new Error('dayNumber must be a whole number of at least 1');
         }
+        if (!itemName && place) itemName = place.name;
         const dayTitle = this.str(r.dayTitle) || `Day ${dayNumber}`;
         const dayDate = this.date(r.dayDate, 'dayDate');
         label = itemName ? `Day ${dayNumber}: ${itemName}` : `Day ${dayNumber}: ${dayTitle}`;
@@ -860,8 +1069,8 @@ export class AdminImportService {
         const startTime = this.time(r.startTime, 'startTime');
         const endTime = this.time(r.endTime, 'endTime');
         const durationMinutes = this.num(r.durationMinutes, 'durationMinutes');
-        const latitude = this.num(r.latitude, 'latitude');
-        const longitude = this.num(r.longitude, 'longitude');
+        const latitude = this.num(r.latitude, 'latitude') ?? place?.latitude;
+        const longitude = this.num(r.longitude, 'longitude') ?? place?.longitude;
         if (latitude !== undefined && (latitude < -90 || latitude > 90)) throw new Error('latitude must be between -90 and 90');
         if (longitude !== undefined && (longitude < -180 || longitude > 180)) throw new Error('longitude must be between -180 and 180');
         const estimatedCost = this.num(r.estimatedCost, 'estimatedCost') ?? 0;
@@ -928,13 +1137,14 @@ export class AdminImportService {
         const item = await this.itemModel.create({
           tripId: trip.id,
           itineraryDayId: dayId,
+          placeId: place?._id ?? null,
           name: itemName,
-          type: itemType,
+          type: place && !this.str(r.itemType) ? ItineraryItemType.PLACE : itemType,
           description: this.str(r.description) || '',
           startTime: startTime || null,
           endTime: endTime || null,
           durationMinutes: durationMinutes ?? null,
-          locationName: this.str(r.locationName) || null,
+          locationName: this.str(r.locationName) || place?.address || place?.name || null,
           latitude: latitude ?? null,
           longitude: longitude ?? null,
           notes: this.str(r.notes) || '',
