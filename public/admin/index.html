@@ -181,6 +181,7 @@
             </div>
             <div class="toolbar">
               <input id="filter-destinations" class="search-input" placeholder="Search destinations..." />
+              <button class="btn btn-secondary" data-open-import="destinations">Import CSV / Excel</button>
               <button id="add-destination-btn" class="btn btn-primary">+ Add Destination</button>
             </div>
           </div>
@@ -241,6 +242,8 @@
             </div>
             <div class="toolbar">
               <input id="filter-trips" class="search-input" placeholder="Search trips..." />
+              <button class="btn btn-secondary" data-open-import="trips">Import Trips</button>
+              <button class="btn btn-secondary" data-open-import="itineraries">Import Itineraries</button>
               <button id="add-trip-btn" class="btn btn-primary">+ Create Trip</button>
             </div>
           </div>
@@ -477,6 +480,33 @@
         <div class="form-group"><label for="notif-message">Message</label><textarea id="notif-message" rows="3" required></textarea></div>
         <button type="submit" class="btn btn-primary btn-full">Send</button>
       </form>
+    </div>
+  </div>
+
+  <div id="import-modal" class="modal-backdrop hidden">
+    <div class="modal" style="max-width: 760px;">
+      <div class="modal-header">
+        <h3 id="import-title">Import</h3>
+        <button id="close-import-modal" class="btn btn-secondary btn-sm">Close</button>
+      </div>
+      <p id="import-desc" class="page-desc" style="margin-bottom:12px;"></p>
+      <div class="import-templates">
+        <span>Download template:</span>
+        <button type="button" class="btn btn-secondary btn-sm" data-import-template="xlsx">Excel (.xlsx)</button>
+        <button type="button" class="btn btn-secondary btn-sm" data-import-template="csv">CSV</button>
+      </div>
+      <form id="import-form">
+        <label for="import-file" class="import-drop" id="import-drop">
+          <input id="import-file" type="file" accept=".csv,.xlsx,text/csv,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" />
+          <strong id="import-file-label">Choose a .csv or .xlsx file</strong>
+          <span>or drag and drop it here (max 5 MB, 2000 rows)</span>
+        </label>
+        <div class="import-actions">
+          <button type="button" id="import-validate-btn" class="btn btn-secondary" disabled>Validate</button>
+          <button type="submit" id="import-submit-btn" class="btn btn-primary" disabled>Import</button>
+        </div>
+      </form>
+      <div id="import-results"></div>
     </div>
   </div>
 

@@ -333,7 +333,10 @@ async function openManageTripModal(tripId) {
 
     $('td-content').innerHTML = `
       <div class="card" style="margin-bottom:14px;">
-        <h4 style="margin-bottom:10px;">Itinerary Days (${days.length}) & Items (${items.length})</h4>
+        <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:10px;">
+          <h4>Itinerary Days (${days.length}) & Items (${items.length})</h4>
+          <button type="button" class="btn btn-secondary btn-sm" data-open-import="itineraries" data-import-trip-id="${escapeHtml(trip.id)}" data-import-trip-name="${escapeHtml(trip.name)}">Import CSV / Excel</button>
+        </div>
         <form id="td-add-day-form" style="display:flex; gap:8px; margin-bottom:10px;">
           <input id="td-day-num" type="number" min="1" placeholder="Day #" style="width:90px" required />
           <input id="td-day-title" placeholder="Day Title (e.g. Explore North Goa)" required />
@@ -950,5 +953,207 @@ document.addEventListener('click', async (e) => {
     showToast(err.message);
   }
 });
+
+// ==================== CSV / EXCEL IMPORT ====================
+const IMPORT_CONFIG = {
+  destinations: {
+    title: 'Import Destinations',
+    desc:
+      'Create many destinations at once. Required columns: name, type, countryCode, latitude, longitude. ' +
+      'Rows whose slug already exists are skipped.',
+    after: () => loadDestinations(),
+  },
+  trips: {
+    title: 'Import Trips',
+    desc:
+      'Create trips for users. Required columns: name, ownerEmail (or ownerId), destinationSlug (or destinationId), startDate, endDate (YYYY-MM-DD).',
+    after: () => loadTrips(),
+  },
+  itineraries: {
+    title: 'Import Itineraries',
+    desc:
+      'Add itinerary days and items. One row per item: tripId (or exact tripName), dayNumber, dayTitle, itemName, itemType, startTime, endTime… ' +
+      'Days that do not exist yet are created automatically.',
+    after: () => {
+      loadTrips();
+      if (importState.tripId && !$('trip-details-modal').classList.contains('hidden')) {
+        openManageTripModal(importState.tripId);
+      }
+    },
+  },
+};
+
+const importState = { entity: '', tripId: '', file: null, busy: false };
+
+function openImportModal(entity, tripId = '', tripName = '') {
+  const cfg = IMPORT_CONFIG[entity];
+  if (!cfg) return;
+  importState.entity = entity;
+  importState.tripId = tripId;
+  importState.file = null;
+  $('import-title').textContent = tripName ? `Import Itinerary — ${tripName}` : cfg.title;
+  $('import-desc').textContent = tripId
+    ? 'All rows are added to this trip, so the tripId / tripName columns can be left empty. Required: dayNumber. Add itemName to create an item on that day.'
+    : cfg.desc;
+  $('import-file').value = '';
+  $('import-file-label').textContent = 'Choose a .csv or .xlsx file';
+  $('import-results').innerHTML = '';
+  updateImportButtons();
+  $('import-modal').classList.remove('hidden');
+}
+
+function updateImportButtons() {
+  const disabled = !importState.file || importState.busy;
+  $('import-validate-btn').disabled = disabled;
+  $('import-submit-btn').disabled = disabled;
+}
+
+function setImportFile(file) {
+  if (!file) return;
+  if (!/\.(csv|xlsx)$/i.test(file.name)) {
+    showToast('Please choose a .csv or .xlsx file', true);
+    return;
+  }
+  importState.file = file;
+  $('import-file-label').textContent = `${file.name} (${Math.max(1, Math.round(file.size / 1024))} KB)`;
+  $('import-results').innerHTML = '';
+  updateImportButtons();
+}
+
+async function apiUpload(path, file) {
+  const fd = new FormData();
+  fd.append('file', file);
+  const headers = {};
+  if (accessToken) headers.Authorization = `Bearer ${accessToken}`;
+  const res = await fetch(`${API_BASE}${path}`, { method: 'POST', headers, body: fd });
+  let json = {};
+  try {
+    json = await res.json();
+  } catch (_) {
+    /* non-JSON error */
+  }
+  if (!res.ok || !json.success) {
+    throw new Error(json?.error?.details?.[0]?.message || json?.message || `Upload failed (${res.status})`);
+  }
+  return json;
+}
+
+async function downloadImportTemplate(format) {
+  try {
+    const headers = {};
+    if (accessToken) headers.Authorization = `Bearer ${accessToken}`;
+    const res = await fetch(`${API_BASE}/admin/import/templates/${importState.entity}?format=${format}`, { headers });
+    if (!res.ok) throw new Error(`Could not download template (${res.status})`);
+    const blob = await res.blob();
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `routedeck-${importState.entity}-template.${format}`;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+  } catch (err) {
+    showToast(err.message, true);
+  }
+}
+
+const IMPORT_STATUS_BADGE = {
+  created: ['badge-success', 'Created'],
+  valid: ['badge-info', 'Valid'],
+  skipped: ['badge-warning', 'Skipped'],
+  error: ['badge-danger', 'Error'],
+};
+
+function renderImportResults(r) {
+  const summary = r.dryRun
+    ? `<span class="badge badge-info">${r.valid} ready to import</span>`
+    : `<span class="badge badge-success">${r.created} created</span>`;
+  const rows = r.rows
+    .map((row) => {
+      const [cls, text] = IMPORT_STATUS_BADGE[row.status] || ['badge-secondary', row.status];
+      return `<tr>
+        <td>${row.row}</td>
+        <td><span class="badge ${cls}">${text}</span></td>
+        <td>${escapeHtml(row.label || '-')}</td>
+        <td style="color:var(--muted)">${escapeHtml(row.message || '')}</td>
+      </tr>`;
+    })
+    .join('');
+  $('import-results').innerHTML = `
+    <div class="import-summary">
+      ${r.dryRun ? '<span class="badge badge-secondary">Validation only — nothing saved</span>' : ''}
+      ${summary}
+      ${r.skipped ? `<span class="badge badge-warning">${r.skipped} skipped</span>` : ''}
+      ${r.failed ? `<span class="badge badge-danger">${r.failed} with errors</span>` : ''}
+      <span class="badge badge-secondary">${r.totalRows} rows</span>
+    </div>
+    <div class="import-results-table">
+      <table>
+        <thead><tr><th>Row</th><th>Status</th><th>Record</th><th>Details</th></tr></thead>
+        <tbody>${rows}</tbody>
+      </table>
+    </div>`;
+}
+
+async function runImport(dryRun) {
+  if (!importState.file || importState.busy) return;
+  importState.busy = true;
+  updateImportButtons();
+  const btn = dryRun ? $('import-validate-btn') : $('import-submit-btn');
+  const original = btn.textContent;
+  btn.textContent = dryRun ? 'Validating…' : 'Importing…';
+  try {
+    const params = new URLSearchParams();
+    if (dryRun) params.set('dryRun', 'true');
+    if (importState.entity === 'itineraries' && importState.tripId) params.set('tripId', importState.tripId);
+    const qs = params.toString() ? `?${params}` : '';
+    const res = await apiUpload(`/admin/import/${importState.entity}${qs}`, importState.file);
+    renderImportResults(res.data);
+    if (!dryRun) {
+      const { created, failed } = res.data;
+      showToast(`Imported ${created} record(s)${failed ? `, ${failed} failed` : ''}`, created === 0 && failed > 0);
+      if (created > 0) IMPORT_CONFIG[importState.entity].after();
+    }
+  } catch (err) {
+    showToast(err.message, true);
+  } finally {
+    btn.textContent = original;
+    importState.busy = false;
+    updateImportButtons();
+  }
+}
+
+document.addEventListener('click', (e) => {
+  const opener = e.target.closest('[data-open-import]');
+  if (opener) {
+    openImportModal(opener.dataset.openImport, opener.dataset.importTripId || '', opener.dataset.importTripName || '');
+    return;
+  }
+  const tpl = e.target.closest('[data-import-template]');
+  if (tpl) downloadImportTemplate(tpl.dataset.importTemplate);
+});
+
+$('close-import-modal').addEventListener('click', () => $('import-modal').classList.add('hidden'));
+$('import-file').addEventListener('change', (e) => setImportFile(e.target.files[0]));
+$('import-validate-btn').addEventListener('click', () => runImport(true));
+$('import-form').addEventListener('submit', (e) => {
+  e.preventDefault();
+  e.stopPropagation();
+  runImport(false);
+});
+['dragenter', 'dragover'].forEach((evt) =>
+  $('import-drop').addEventListener(evt, (e) => {
+    e.preventDefault();
+    $('import-drop').classList.add('dragover');
+  }),
+);
+['dragleave', 'drop'].forEach((evt) =>
+  $('import-drop').addEventListener(evt, (e) => {
+    e.preventDefault();
+    $('import-drop').classList.remove('dragover');
+  }),
+);
+$('import-drop').addEventListener('drop', (e) => setImportFile(e.dataTransfer.files[0]));
 
 initSession();
