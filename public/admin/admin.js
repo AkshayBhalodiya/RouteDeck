@@ -6,6 +6,7 @@ let usersCache = [];
 let tripsCache = [];
 let currentManagedTripId = '';
 let placeImages = [];
+const selectedPlaceIds = new Set();
 
 const $ = (id) => document.getElementById(id);
 
@@ -211,7 +212,8 @@ function renderPlaces() {
     ? rows
         .map(
           (p) => `
-      <tr>
+      <tr class="${selectedPlaceIds.has(p.id) ? 'row-selected' : ''}">
+        <td class="col-check"><input type="checkbox" data-place-check="${escapeHtml(p.id)}" ${selectedPlaceIds.has(p.id) ? 'checked' : ''} aria-label="Select ${escapeHtml(p.name)}" /></td>
         <td>
           <div class="name-with-thumb">
             ${
@@ -233,7 +235,8 @@ function renderPlaces() {
       </tr>`,
         )
         .join('')
-    : '<tr><td colspan="6" class="empty-state">No places found.</td></tr>';
+    : '<tr><td colspan="7" class="empty-state">No places found.</td></tr>';
+  updatePlaceSelectionUi(rows);
 }
 
 async function loadPlaces() {
@@ -244,6 +247,8 @@ async function loadPlaces() {
     }
     const res = await api('/admin/places?limit=100');
     placesCache = res.data;
+    const known = new Set(placesCache.map((p) => p.id));
+    [...selectedPlaceIds].forEach((id) => !known.has(id) && selectedPlaceIds.delete(id));
     renderPlaces();
   } catch (err) {
     showToast(err.message, true);
@@ -754,6 +759,143 @@ $('place-images-list').addEventListener('click', (e) => {
   if (ds.imgLeft !== undefined) move(Number(ds.imgLeft), Number(ds.imgLeft) - 1);
   if (ds.imgRight !== undefined) move(Number(ds.imgRight), Number(ds.imgRight) + 1);
   renderPlaceImages();
+});
+
+// ==================== PLACES: BULK DELETE ====================
+let visiblePlaceIds = [];
+
+function updatePlaceSelectionUi(rows) {
+  if (rows) visiblePlaceIds = rows.map((p) => p.id);
+  const n = selectedPlaceIds.size;
+  const btn = $('places-delete-selected-btn');
+  btn.classList.toggle('hidden', n === 0);
+  btn.textContent = `Delete selected (${n})`;
+  const all = $('places-select-all');
+  const shownSelected = visiblePlaceIds.filter((id) => selectedPlaceIds.has(id)).length;
+  all.checked = visiblePlaceIds.length > 0 && shownSelected === visiblePlaceIds.length;
+  all.indeterminate = shownSelected > 0 && shownSelected < visiblePlaceIds.length;
+}
+
+function bulkDeleteMessage(r) {
+  const parts = [];
+  if (r.deleted) parts.push(`${r.deleted} deleted`);
+  if (r.deactivated) parts.push(`${r.deactivated} deactivated (used in trip itineraries)`);
+  return parts.join(', ') || 'No places matched';
+}
+
+$('places-body').addEventListener('change', (e) => {
+  const id = e.target.dataset?.placeCheck;
+  if (!id) return;
+  if (e.target.checked) selectedPlaceIds.add(id);
+  else selectedPlaceIds.delete(id);
+  e.target.closest('tr').classList.toggle('row-selected', e.target.checked);
+  updatePlaceSelectionUi();
+});
+
+$('places-select-all').addEventListener('change', (e) => {
+  visiblePlaceIds.forEach((id) => (e.target.checked ? selectedPlaceIds.add(id) : selectedPlaceIds.delete(id)));
+  renderPlaces();
+});
+
+$('places-delete-selected-btn').addEventListener('click', async () => {
+  const ids = [...selectedPlaceIds];
+  if (!ids.length) return;
+  try {
+    const preview = await api('/admin/places/bulk-delete', {
+      method: 'POST',
+      body: JSON.stringify({ ids, dryRun: true }),
+    });
+    const p = preview.data;
+    let msg = `Delete ${ids.length} selected place(s)?`;
+    if (p.deactivated) msg += `\n\n${p.deactivated} of them are used in trip itineraries and will be deactivated instead of deleted.`;
+    msg += '\n\nThis cannot be undone.';
+    if (!confirm(msg)) return;
+    const res = await api('/admin/places/bulk-delete', { method: 'POST', body: JSON.stringify({ ids }) });
+    selectedPlaceIds.clear();
+    showToast(bulkDeleteMessage(res.data));
+    loadPlaces();
+  } catch (err) {
+    showToast(err.message, true);
+  }
+});
+
+let placesDeleteCountSeq = 0;
+async function refreshPlacesDeleteSummary() {
+  const seq = ++placesDeleteCountSeq;
+  const destinationId = $('places-delete-scope').value;
+  $('places-delete-summary').textContent = 'Counting…';
+  $('places-delete-submit').disabled = true;
+  try {
+    const res = await api('/admin/places/bulk-delete', {
+      method: 'POST',
+      body: JSON.stringify({ all: true, dryRun: true, ...(destinationId ? { destinationId } : {}) }),
+    });
+    if (seq !== placesDeleteCountSeq) return;
+    const r = res.data;
+    $('places-delete-summary').dataset.matched = String(r.matched);
+    $('places-delete-summary').innerHTML = r.matched
+      ? `<strong>${r.matched} place(s)</strong> will be removed: ${r.deleted} permanently deleted` +
+        (r.deactivated ? `, <strong>${r.deactivated}</strong> deactivated instead because trips use them in their itineraries` : '') +
+        '. This cannot be undone.'
+      : 'There are no places to delete here.';
+    updatePlacesDeleteSubmit();
+  } catch (err) {
+    if (seq === placesDeleteCountSeq) $('places-delete-summary').textContent = err.message;
+  }
+}
+
+function updatePlacesDeleteSubmit() {
+  const matched = Number($('places-delete-summary').dataset.matched || 0);
+  $('places-delete-submit').disabled = !(matched > 0 && $('places-delete-confirm').value.trim() === 'DELETE');
+}
+
+$('places-delete-all-btn').addEventListener('click', async () => {
+  try {
+    if (destinationsCache.length === 0) {
+      const destRes = await api('/admin/destinations?limit=100');
+      destinationsCache = destRes.data;
+    }
+  } catch (err) {
+    showToast(err.message, true);
+  }
+  $('places-delete-scope').innerHTML =
+    '<option value="">All places (every destination)</option>' +
+    destinationsCache
+      .map((d) => `<option value="${escapeHtml(d.id)}">Only places in ${escapeHtml(d.name)} (${escapeHtml(d.countryCode)})</option>`)
+      .join('');
+  $('places-delete-confirm').value = '';
+  $('places-delete-summary').dataset.matched = '0';
+  $('places-delete-modal').classList.remove('hidden');
+  refreshPlacesDeleteSummary();
+});
+
+$('close-places-delete-modal').addEventListener('click', () => $('places-delete-modal').classList.add('hidden'));
+$('places-delete-scope').addEventListener('change', refreshPlacesDeleteSummary);
+$('places-delete-confirm').addEventListener('input', updatePlacesDeleteSubmit);
+
+$('places-delete-form').addEventListener('submit', async (e) => {
+  e.preventDefault();
+  e.stopPropagation();
+  if ($('places-delete-confirm').value.trim() !== 'DELETE') return;
+  const destinationId = $('places-delete-scope').value;
+  const btn = $('places-delete-submit');
+  btn.disabled = true;
+  btn.textContent = 'Deleting…';
+  try {
+    const res = await api('/admin/places/bulk-delete', {
+      method: 'POST',
+      body: JSON.stringify({ all: true, ...(destinationId ? { destinationId } : {}) }),
+    });
+    $('places-delete-modal').classList.add('hidden');
+    selectedPlaceIds.clear();
+    showToast(bulkDeleteMessage(res.data));
+    loadPlaces();
+  } catch (err) {
+    showToast(err.message, true);
+  } finally {
+    btn.textContent = 'Delete places';
+    updatePlacesDeleteSubmit();
+  }
 });
 
 $('add-user-btn').addEventListener('click', () => $('user-modal').classList.remove('hidden'));
