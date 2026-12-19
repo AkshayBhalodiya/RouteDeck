@@ -131,7 +131,6 @@ async function seed() {
       latitude: 15.5553,
       longitude: 73.7517,
       rating: 4.5,
-      estimatedVisitMinutes: 120,
       images: ['https://images.unsplash.com/photo-1507525428034-b723cf961d3e'],
     },
     {
@@ -144,7 +143,6 @@ async function seed() {
       latitude: 15.4922,
       longitude: 73.7736,
       rating: 4.4,
-      estimatedVisitMinutes: 90,
       images: [],
     },
     {
@@ -157,7 +155,6 @@ async function seed() {
       latitude: 15.6194,
       longitude: 73.7568,
       rating: 4.6,
-      estimatedVisitMinutes: 120,
       images: [],
     },
     {
@@ -170,7 +167,6 @@ async function seed() {
       latitude: 48.8584,
       longitude: 2.2945,
       rating: 4.8,
-      estimatedVisitMinutes: 150,
       images: [],
     },
   ];

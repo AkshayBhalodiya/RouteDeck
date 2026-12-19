@@ -47,12 +47,12 @@ a **Validate** step that checks every row without saving, and a per-row report o
 
 All import endpoints accept `?dryRun=true` to validate without writing.
 
-## Removed place fields: `ticketRequired`, `ticketPrice`, `localCurrency`
+## Removed place fields: `ticketRequired`, `ticketPrice`, `localCurrency`, `estimatedVisitMinutes`
 
-Places no longer have ticket or currency fields (destinations keep their `localCurrency`). The API stops returning them
-and rejects them on create/update. To also delete them from documents already stored in MongoDB, run once
+Places no longer have ticket, currency or visit-duration fields (destinations keep their `localCurrency`). The API stops
+returning them and rejects them on create/update. To also delete them from documents already stored in MongoDB, run once
 (with `MONGO_URI` pointing at the database):
 
 ```bash
-npm run migrate:remove-place-ticket-fields
+npm run migrate:remove-place-fields
 ```

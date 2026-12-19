@@ -115,12 +115,6 @@ export class CreatePlaceDto {
   @Max(5)
   rating?: number;
 
-  @ApiPropertyOptional({ example: 120 })
-  @IsOptional()
-  @IsNumber()
-  @Min(1)
-  estimatedVisitMinutes?: number;
-
   @ApiPropertyOptional({ type: Object })
   @IsOptional()
   @IsObject()

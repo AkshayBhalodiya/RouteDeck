@@ -128,7 +128,6 @@ export class AiPlannerService {
           name: p.name,
           category: p.category,
           description: p.description,
-          estimatedVisitMinutes: p.estimatedVisitMinutes,
         })),
       },
     };
