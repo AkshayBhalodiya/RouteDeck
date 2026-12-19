@@ -209,4 +209,51 @@ export class PlacesService {
     await this.placeModel.deleteOne({ _id: id });
     return { id, deleted: true };
   }
+
+  /**
+   * Bulk delete places matching `ids`, or every place (optionally limited to
+   * one destination). Like `remove`, places used in trip itineraries are
+   * deactivated instead of deleted. With `dryRun` nothing is changed and the
+   * counts that would apply are returned.
+   */
+  async removeMany(opts: {
+    ids?: string[];
+    destinationId?: string;
+    dryRun?: boolean;
+  }) {
+    const filter: Record<string, any> = {};
+    if (opts.ids) filter._id = { $in: opts.ids };
+    if (opts.destinationId) filter.destinationId = opts.destinationId;
+
+    const ids: string[] = (
+      await this.placeModel.find(filter).select('_id').lean().exec()
+    ).map((p: any) => p._id);
+
+    const referenced: string[] = ids.length
+      ? await this.itineraryItemModel.distinct('placeId', {
+          placeId: { $in: ids },
+        })
+      : [];
+    const referencedSet = new Set(referenced);
+    const toDelete = ids.filter((id) => !referencedSet.has(id));
+
+    const result = {
+      matched: ids.length,
+      deleted: toDelete.length,
+      deactivated: referenced.length,
+      dryRun: !!opts.dryRun,
+    };
+    if (opts.dryRun || ids.length === 0) return result;
+
+    if (referenced.length) {
+      await this.placeModel.updateMany(
+        { _id: { $in: referenced } },
+        { status: EntityStatus.INACTIVE },
+      );
+    }
+    if (toDelete.length) {
+      await this.placeModel.deleteMany({ _id: { $in: toDelete } });
+    }
+    return result;
+  }
 }

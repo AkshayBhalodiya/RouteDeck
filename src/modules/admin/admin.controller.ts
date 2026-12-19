@@ -27,6 +27,10 @@ import {
   ApiTags,
 } from '@nestjs/swagger';
 import {
+  ArrayMaxSize,
+  ArrayNotEmpty,
+  IsArray,
+  IsBoolean,
   IsDateString,
   IsEmail,
   IsEnum,
@@ -269,6 +273,33 @@ export class AdminUpdateTripDto {
   @IsOptional()
   @IsEnum(TripStatus)
   status?: TripStatus;
+}
+
+export class AdminBulkDeletePlacesDto {
+  @ApiPropertyOptional({ type: [String], description: 'Place ids to delete' })
+  @IsOptional()
+  @IsArray()
+  @ArrayNotEmpty()
+  @ArrayMaxSize(5000)
+  @IsString({ each: true })
+  ids?: string[];
+
+  @ApiPropertyOptional({
+    description: 'Set true (without ids) to delete ALL places, optionally limited by destinationId',
+  })
+  @IsOptional()
+  @IsBoolean()
+  all?: boolean;
+
+  @ApiPropertyOptional({ description: 'Limit to places of one destination' })
+  @IsOptional()
+  @IsString()
+  destinationId?: string;
+
+  @ApiPropertyOptional({ description: 'Only count what would be deleted / deactivated' })
+  @IsOptional()
+  @IsBoolean()
+  dryRun?: boolean;
 }
 
 export class AdminCreateNotificationDto {
@@ -593,6 +624,39 @@ export class AdminController {
   @ApiOperation({ summary: 'List all places including inactive (Admin only)' })
   listPlaces(@Query() query: ListPlacesQueryDto) {
     return this.placesService.list(query, true);
+  }
+
+  @Post('places/bulk-delete')
+  @ResponseMessage('Places bulk delete processed')
+  @ApiOperation({
+    summary:
+      'Delete selected places (ids) or all places (all=true, optional destinationId). Places used in itineraries are deactivated instead. dryRun=true only counts (Admin only)',
+  })
+  async bulkDeletePlaces(
+    @CurrentUser('id') adminId: string,
+    @Body() dto: AdminBulkDeletePlacesDto,
+  ) {
+    const hasIds = !!dto.ids?.length;
+    if (hasIds === !!dto.all) {
+      throw new BadRequestException(
+        'Send either a non-empty "ids" list or "all": true',
+      );
+    }
+    const res = await this.placesService.removeMany({
+      ids: hasIds ? dto.ids : undefined,
+      destinationId: dto.destinationId,
+      dryRun: dto.dryRun,
+    });
+    if (!res.dryRun && res.matched > 0) {
+      await this.logAdminAction(
+        adminId,
+        hasIds ? 'PLACES_BULK_DELETED' : 'PLACES_ALL_DELETED',
+        'PLACE',
+        dto.destinationId ? `destination:${dto.destinationId}` : hasIds ? 'selected' : 'all',
+        { ...res, destinationId: dto.destinationId || null },
+      );
+    }
+    return res;
   }
 
   @Post('places')
