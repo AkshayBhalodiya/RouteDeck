@@ -154,7 +154,6 @@ export class PlacesService {
     const created = await this.placeModel.create({
       ...dto,
       slug: dto.slug.toLowerCase(),
-      localCurrency: (dto.localCurrency || dest.localCurrency).toUpperCase(),
       location: {
         type: 'Point',
         coordinates: [dto.longitude, dto.latitude],
@@ -171,8 +170,6 @@ export class PlacesService {
 
     const update: Record<string, any> = { ...dto };
     if (update.slug) update.slug = update.slug.toLowerCase();
-    if (update.localCurrency)
-      update.localCurrency = update.localCurrency.toUpperCase();
 
     const lat = dto.latitude ?? existing.latitude;
     const lon = dto.longitude ?? existing.longitude;

@@ -132,9 +132,6 @@ async function seed() {
       longitude: 73.7517,
       rating: 4.5,
       estimatedVisitMinutes: 120,
-      ticketRequired: false,
-      ticketPrice: 0,
-      localCurrency: 'INR',
       images: ['https://images.unsplash.com/photo-1507525428034-b723cf961d3e'],
     },
     {
@@ -148,9 +145,6 @@ async function seed() {
       longitude: 73.7736,
       rating: 4.4,
       estimatedVisitMinutes: 90,
-      ticketRequired: false,
-      ticketPrice: 0,
-      localCurrency: 'INR',
       images: [],
     },
     {
@@ -164,9 +158,6 @@ async function seed() {
       longitude: 73.7568,
       rating: 4.6,
       estimatedVisitMinutes: 120,
-      ticketRequired: false,
-      ticketPrice: 1500,
-      localCurrency: 'INR',
       images: [],
     },
     {
@@ -180,9 +171,6 @@ async function seed() {
       longitude: 2.2945,
       rating: 4.8,
       estimatedVisitMinutes: 150,
-      ticketRequired: true,
-      ticketPrice: 29,
-      localCurrency: 'EUR',
       images: [],
     },
   ];

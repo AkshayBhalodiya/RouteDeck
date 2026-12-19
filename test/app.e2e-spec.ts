@@ -267,7 +267,6 @@ describe('RouteDeck Backend End-to-End Tests (MongoDB)', () => {
           longitude: 73.7517,
           rating: 4.6,
           estimatedVisitMinutes: 120,
-          localCurrency: 'INR',
         })
         .expect(201);
       placeId = placeRes.body.data.id;

@@ -129,8 +129,6 @@ export class AiPlannerService {
           category: p.category,
           description: p.description,
           estimatedVisitMinutes: p.estimatedVisitMinutes,
-          ticketPrice: p.ticketPrice,
-          localCurrency: p.localCurrency,
         })),
       },
     };
