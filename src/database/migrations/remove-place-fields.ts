@@ -1,8 +1,9 @@
 /**
- * One-time cleanup: removes ticketRequired, ticketPrice and localCurrency from
+ * One-time cleanup: removes the fields places no longer have
+ * (ticketRequired, ticketPrice, localCurrency, estimatedVisitMinutes) from
  * every document in the `places` collection. Safe to run more than once.
  *
- *   npm run migrate:remove-place-ticket-fields
+ *   npm run migrate:remove-place-fields
  *
  * Uses MONGO_URI / MONGO_DB_NAME from the environment (or .env).
  */

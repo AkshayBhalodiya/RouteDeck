@@ -17,7 +17,6 @@ export interface AiItineraryContext {
     name: string;
     category: string;
     description: string;
-    estimatedVisitMinutes: number;
   }>;
 }
 
@@ -49,7 +48,6 @@ export class AiIntegrationService {
             placeId: p.id,
             name: p.name,
             category: p.category,
-            estimatedVisitMinutes: p.estimatedVisitMinutes,
           })),
         )}. Return JSON: { "destination": string, "days": [{ "dayNumber": number, "title": string, "activities": [{ "name": string, "placeId": string|null, "startTime": "HH:mm", "endTime": "HH:mm", "estimatedCost": { "amount": number, "currency": string }, "reason": string }] }] }`;
 
@@ -121,7 +119,7 @@ export class AiIntegrationService {
         placeIdx++;
 
         const startHour = 9 + slot * 3;
-        const endHour = startHour + Math.max(1, Math.round((p.estimatedVisitMinutes || 120) / 60));
+        const endHour = startHour + 2; // fixed 2-hour slot per activity
 
         activities.push({
           name: p.name,

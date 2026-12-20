@@ -49,8 +49,29 @@ export class Trip {
   @Prop({ type: Date, default: null, index: true })
   deletedAt: Date | null;
 
+  /** Secret token for the public read-only itinerary link; null when sharing is off. */
+  @Prop({ type: String, default: undefined, index: { unique: true, sparse: true } })
+  shareToken?: string;
+
+  @Prop({ type: Date, default: undefined })
+  shareTokenCreatedAt?: Date;
+
   createdAt?: Date;
   updatedAt?: Date;
 }
 
 export const TripSchema = SchemaFactory.createForClass(Trip);
+
+// The share token is only returned by the dedicated share endpoint.
+{
+  const base = baseSchemaOptions.toJSON as any;
+  TripSchema.set('toJSON', {
+    ...base,
+    transform: (doc: any, ret: any, opts: any) => {
+      const out = base.transform(doc, ret, opts);
+      delete out.shareToken;
+      delete out.shareTokenCreatedAt;
+      return out;
+    },
+  });
+}

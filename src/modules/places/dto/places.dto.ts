@@ -1,18 +1,51 @@
 import { ApiProperty, ApiPropertyOptional, PartialType } from '@nestjs/swagger';
-import { Type } from 'class-transformer';
+import { Transform, Type } from 'class-transformer';
 import {
+  ArrayMaxSize,
   IsArray,
+  IsBoolean,
+  IsDateString,
+  IsEmail,
   IsEnum,
+  IsIn,
+  IsInt,
   IsNotEmpty,
   IsNumber,
-  IsObject,
   IsOptional,
   IsString,
+  Length,
+  Matches,
   Max,
+  MaxLength,
   Min,
+  ValidateNested,
 } from 'class-validator';
 import { PaginationQueryDto } from '../../../common/dto/pagination.dto';
-import { EntityStatus, PlaceCategory } from '../../../common/enums';
+import {
+  PlaceCategory,
+  PlaceFacility,
+  PlaceStatus,
+  PlaceTag,
+  TimeOfDay,
+  WeekDay,
+} from '../../../common/enums';
+
+export const HH_MM = /^([01]\d|2[0-3]):[0-5]\d$/;
+export const DATE_YMD = /^\d{4}-\d{2}-\d{2}$/;
+
+/** Accepts `a,b` as well as repeated query params (`?tags=a&tags=b`). */
+const toList = ({ value }: { value: any }) =>
+  value === undefined || value === null || value === ''
+    ? undefined
+    : (Array.isArray(value) ? value : String(value).split(','))
+        .map((v) => String(v).trim().toUpperCase())
+        .filter(Boolean);
+
+const toBool = ({ value }: { value: any }) =>
+  value === 'true' || value === true ? true : value === 'false' || value === false ? false : value;
+
+export const PLACE_SORTS = ['rating', 'popularity', 'distance'] as const;
+export type PlaceSort = (typeof PLACE_SORTS)[number];
 
 export class ListPlacesQueryDto extends PaginationQueryDto {
   @ApiPropertyOptional()
@@ -29,6 +62,56 @@ export class ListPlacesQueryDto extends PaginationQueryDto {
   @IsOptional()
   @IsString()
   q?: string;
+
+  @ApiPropertyOptional({
+    description: 'Comma-separated tags; places with ANY of them match',
+    example: 'HISTORY,PHOTOGRAPHY',
+  })
+  @IsOptional()
+  @Transform(toList)
+  @IsArray()
+  @IsEnum(PlaceTag, { each: true })
+  tags?: PlaceTag[];
+
+  @ApiPropertyOptional({ description: 'true = free entry only, false = paid entry only' })
+  @IsOptional()
+  @Transform(toBool)
+  @IsBoolean()
+  isFree?: boolean;
+
+  @ApiPropertyOptional({ enum: WeekDay, description: 'Only places with opening hours on this weekday' })
+  @IsOptional()
+  @Transform(({ value }) => (typeof value === 'string' ? value.trim().toUpperCase() : value))
+  @IsEnum(WeekDay)
+  openOn?: WeekDay;
+
+  @ApiPropertyOptional({ description: 'Only places that can be visited within N minutes (visitDuration.minMinutes <= N)' })
+  @IsOptional()
+  @Type(() => Number)
+  @IsInt()
+  @Min(1)
+  maxDurationMinutes?: number;
+
+  @ApiPropertyOptional({ enum: PLACE_SORTS, default: 'rating' })
+  @IsOptional()
+  @IsIn(PLACE_SORTS)
+  sort?: PlaceSort;
+
+  @ApiPropertyOptional({ description: 'Required for sort=distance; adds distanceKm to results' })
+  @IsOptional()
+  @Type(() => Number)
+  @IsNumber()
+  @Min(-90)
+  @Max(90)
+  latitude?: number;
+
+  @ApiPropertyOptional({ description: 'Required for sort=distance; adds distanceKm to results' })
+  @IsOptional()
+  @Type(() => Number)
+  @IsNumber()
+  @Min(-180)
+  @Max(180)
+  longitude?: number;
 }
 
 export class NearbyPlacesQueryDto {
@@ -60,6 +143,219 @@ export class NearbyPlacesQueryDto {
   category?: PlaceCategory;
 }
 
+// ==================== Nested place objects ====================
+
+export class PlaceMediaDto {
+  @ApiProperty({ example: 'https://cdn.example.com/agra-fort-gate.jpg' })
+  @IsString()
+  @IsNotEmpty()
+  @MaxLength(2000)
+  url: string;
+
+  @ApiPropertyOptional({ example: 'Main gate' })
+  @IsOptional()
+  @IsString()
+  @MaxLength(300)
+  caption?: string;
+
+  @ApiPropertyOptional({ example: '© Photographer' })
+  @IsOptional()
+  @IsString()
+  @MaxLength(300)
+  credit?: string;
+
+  @ApiPropertyOptional({ example: true })
+  @IsOptional()
+  @IsBoolean()
+  isCover?: boolean;
+
+  @ApiPropertyOptional({ example: 1 })
+  @IsOptional()
+  @IsInt()
+  @Min(1)
+  order?: number;
+}
+
+export class OpeningPeriodDto {
+  @ApiProperty({ example: '06:00' })
+  @Matches(HH_MM, { message: 'open must be in HH:mm format' })
+  open: string;
+
+  @ApiProperty({ example: '18:00', description: 'May be earlier than open for periods past midnight' })
+  @Matches(HH_MM, { message: 'close must be in HH:mm format' })
+  close: string;
+}
+
+export class WeeklyHoursDto {
+  @ApiProperty({ enum: WeekDay })
+  @IsEnum(WeekDay)
+  day: WeekDay;
+
+  @ApiPropertyOptional({ example: false })
+  @IsOptional()
+  @IsBoolean()
+  closed?: boolean;
+
+  @ApiPropertyOptional({ type: [OpeningPeriodDto] })
+  @IsOptional()
+  @IsArray()
+  @ArrayMaxSize(6)
+  @ValidateNested({ each: true })
+  @Type(() => OpeningPeriodDto)
+  periods?: OpeningPeriodDto[];
+}
+
+export class SpecialDayDto {
+  @ApiProperty({ example: '2027-01-26' })
+  @Matches(DATE_YMD, { message: 'date must be in YYYY-MM-DD format' })
+  date: string;
+
+  @ApiPropertyOptional({ example: true })
+  @IsOptional()
+  @IsBoolean()
+  closed?: boolean;
+
+  @ApiPropertyOptional({ type: [OpeningPeriodDto] })
+  @IsOptional()
+  @IsArray()
+  @ArrayMaxSize(6)
+  @ValidateNested({ each: true })
+  @Type(() => OpeningPeriodDto)
+  periods?: OpeningPeriodDto[];
+
+  @ApiPropertyOptional({ example: 'Republic Day' })
+  @IsOptional()
+  @IsString()
+  @MaxLength(300)
+  note?: string;
+}
+
+export class OpeningHoursDto {
+  @ApiPropertyOptional({ example: 'Asia/Kolkata', description: "Defaults to the destination's timezone" })
+  @IsOptional()
+  @IsString()
+  @MaxLength(64)
+  timezone?: string;
+
+  @ApiPropertyOptional({ type: [WeeklyHoursDto] })
+  @IsOptional()
+  @IsArray()
+  @ArrayMaxSize(7)
+  @ValidateNested({ each: true })
+  @Type(() => WeeklyHoursDto)
+  weekly?: WeeklyHoursDto[];
+
+  @ApiPropertyOptional({ type: [SpecialDayDto] })
+  @IsOptional()
+  @IsArray()
+  @ArrayMaxSize(366)
+  @ValidateNested({ each: true })
+  @Type(() => SpecialDayDto)
+  specialDays?: SpecialDayDto[];
+
+  @ApiPropertyOptional({ example: 'Last entry 30 min before closing' })
+  @IsOptional()
+  @IsString()
+  @MaxLength(500)
+  note?: string;
+}
+
+export class EntryPriceDto {
+  @ApiProperty({ example: 'Indian adult' })
+  @IsString()
+  @IsNotEmpty()
+  @MaxLength(100)
+  label: string;
+
+  @ApiProperty({ example: 50 })
+  @IsNumber()
+  @Min(0)
+  amount: number;
+
+  @ApiProperty({ example: 'INR' })
+  @IsString()
+  @Length(3, 3)
+  currency: string;
+}
+
+export class EntryFeeDto {
+  @ApiPropertyOptional({ example: false, description: 'Defaults to true when every price is 0' })
+  @IsOptional()
+  @IsBoolean()
+  isFree?: boolean;
+
+  @ApiPropertyOptional({ type: [EntryPriceDto] })
+  @IsOptional()
+  @IsArray()
+  @ArrayMaxSize(20)
+  @ValidateNested({ each: true })
+  @Type(() => EntryPriceDto)
+  prices?: EntryPriceDto[];
+
+  @ApiPropertyOptional({ example: 'Camera fee ₹25' })
+  @IsOptional()
+  @IsString()
+  @MaxLength(500)
+  note?: string;
+}
+
+export class VisitDurationDto {
+  @ApiPropertyOptional({ example: 60 })
+  @IsOptional()
+  @IsInt()
+  @Min(1)
+  minMinutes?: number;
+
+  @ApiPropertyOptional({ example: 120 })
+  @IsOptional()
+  @IsInt()
+  @Min(1)
+  maxMinutes?: number;
+}
+
+export class BestTimeToVisitDto {
+  @ApiPropertyOptional({ enum: TimeOfDay, isArray: true })
+  @IsOptional()
+  @IsArray()
+  @IsEnum(TimeOfDay, { each: true })
+  timeOfDay?: TimeOfDay[];
+
+  @ApiPropertyOptional({ example: [10, 11, 12, 1, 2, 3] })
+  @IsOptional()
+  @IsArray()
+  @IsInt({ each: true })
+  @Min(1, { each: true })
+  @Max(12, { each: true })
+  months?: number[];
+
+  @ApiPropertyOptional({ example: 'Sunset views' })
+  @IsOptional()
+  @IsString()
+  @MaxLength(500)
+  note?: string;
+}
+
+export class ContactInfoDto {
+  @ApiPropertyOptional({ example: '+91 562 222 6431' })
+  @IsOptional()
+  @IsString()
+  @MaxLength(40)
+  phone?: string;
+
+  @ApiPropertyOptional({ example: 'info@example.com' })
+  @IsOptional()
+  @IsEmail()
+  email?: string;
+
+  @ApiPropertyOptional({ example: 'https://example.com' })
+  @IsOptional()
+  @IsString()
+  @MaxLength(2000)
+  website?: string;
+}
+
+// ==================== Create / update ====================
+
 export class CreatePlaceDto {
   @ApiProperty({ example: 'destination-uuid' })
   @IsString()
@@ -85,6 +381,12 @@ export class CreatePlaceDto {
   @IsString()
   description?: string;
 
+  @ApiPropertyOptional({ example: '17th-century Mughal fort on the Yamuna' })
+  @IsOptional()
+  @IsString()
+  @MaxLength(200)
+  shortDescription?: string;
+
   @ApiPropertyOptional({ example: 'Baga, North Goa, India' })
   @IsOptional()
   @IsString()
@@ -102,11 +404,19 @@ export class CreatePlaceDto {
   @Max(180)
   longitude: number;
 
-  @ApiPropertyOptional({ type: [String] })
+  @ApiPropertyOptional({ type: [String], description: 'Legacy image URLs; prefer media' })
   @IsOptional()
   @IsArray()
   @IsString({ each: true })
   images?: string[];
+
+  @ApiPropertyOptional({ type: [PlaceMediaDto] })
+  @IsOptional()
+  @IsArray()
+  @ArrayMaxSize(50)
+  @ValidateNested({ each: true })
+  @Type(() => PlaceMediaDto)
+  media?: PlaceMediaDto[];
 
   @ApiPropertyOptional({ example: 4.4 })
   @IsOptional()
@@ -115,26 +425,85 @@ export class CreatePlaceDto {
   @Max(5)
   rating?: number;
 
-  @ApiPropertyOptional({ example: 120 })
+  @ApiPropertyOptional({ example: 1240 })
   @IsOptional()
-  @IsNumber()
-  @Min(1)
-  estimatedVisitMinutes?: number;
+  @IsInt()
+  @Min(0)
+  reviewCount?: number;
 
-  @ApiPropertyOptional({ type: Object })
+  @ApiPropertyOptional({ type: OpeningHoursDto })
   @IsOptional()
-  @IsObject()
-  openingHours?: Record<string, any>;
+  @ValidateNested()
+  @Type(() => OpeningHoursDto)
+  openingHours?: OpeningHoursDto;
+
+  @ApiPropertyOptional({ type: EntryFeeDto })
+  @IsOptional()
+  @ValidateNested()
+  @Type(() => EntryFeeDto)
+  entryFee?: EntryFeeDto;
+
+  @ApiPropertyOptional({ type: VisitDurationDto })
+  @IsOptional()
+  @ValidateNested()
+  @Type(() => VisitDurationDto)
+  visitDuration?: VisitDurationDto;
+
+  @ApiPropertyOptional({ type: BestTimeToVisitDto })
+  @IsOptional()
+  @ValidateNested()
+  @Type(() => BestTimeToVisitDto)
+  bestTimeToVisit?: BestTimeToVisitDto;
+
+  @ApiPropertyOptional({ enum: PlaceTag, isArray: true })
+  @IsOptional()
+  @IsArray()
+  @IsEnum(PlaceTag, { each: true })
+  tags?: PlaceTag[];
+
+  @ApiPropertyOptional({ enum: PlaceFacility, isArray: true })
+  @IsOptional()
+  @IsArray()
+  @IsEnum(PlaceFacility, { each: true })
+  facilities?: PlaceFacility[];
+
+  @ApiPropertyOptional({ type: [String], example: ['Buy tickets online to skip the queue'] })
+  @IsOptional()
+  @IsArray()
+  @ArrayMaxSize(30)
+  @IsString({ each: true })
+  @MaxLength(300, { each: true })
+  tips?: string[];
+
+  @ApiPropertyOptional({ type: [String], example: ['No drones'] })
+  @IsOptional()
+  @IsArray()
+  @ArrayMaxSize(30)
+  @IsString({ each: true })
+  @MaxLength(300, { each: true })
+  rules?: string[];
 
   @ApiPropertyOptional()
   @IsOptional()
   @IsString()
   website?: string;
 
-  @ApiPropertyOptional()
+  @ApiPropertyOptional({ type: ContactInfoDto })
+  @IsOptional()
+  @ValidateNested()
+  @Type(() => ContactInfoDto)
+  contactInfo?: ContactInfoDto;
+
+  @ApiPropertyOptional({ example: 'https://tickets.example.com/agra-fort' })
   @IsOptional()
   @IsString()
-  contactInfo?: string;
+  @MaxLength(2000)
+  bookingUrl?: string;
+
+  @ApiPropertyOptional({ example: '2026-12-01T00:00:00Z' })
+  @IsOptional()
+  @IsDateString()
+  lastVerifiedAt?: string;
 
   @ApiPropertyOptional()
   @IsOptional()
@@ -146,10 +515,20 @@ export class CreatePlaceDto {
   @IsString()
   providerPlaceId?: string;
 
-  @ApiPropertyOptional({ enum: EntityStatus, default: EntityStatus.ACTIVE })
+  @ApiPropertyOptional({
+    enum: PlaceStatus,
+    default: PlaceStatus.ACTIVE,
+    description: 'INACTIVE hides the place from all public endpoints',
+  })
   @IsOptional()
-  @IsEnum(EntityStatus)
-  status?: EntityStatus;
+  @IsEnum(PlaceStatus)
+  status?: PlaceStatus;
+
+  @ApiPropertyOptional({ example: 'Closed for restoration till 15 Jan' })
+  @IsOptional()
+  @IsString()
+  @MaxLength(300)
+  statusNote?: string;
 }
 
 export class UpdatePlaceDto extends PartialType(CreatePlaceDto) {}

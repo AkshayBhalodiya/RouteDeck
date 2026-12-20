@@ -1,6 +1,14 @@
-import { Controller, Get, Param, Query } from '@nestjs/common';
-import { ApiOperation, ApiTags } from '@nestjs/swagger';
-import { Public, ResponseMessage } from '../../common/decorators';
+import { Body, Controller, Get, HttpCode, Param, Patch, Post, Query } from '@nestjs/common';
+import { ApiBearerAuth, ApiOperation, ApiTags } from '@nestjs/swagger';
+import { Throttle } from '@nestjs/throttler';
+import { CurrentUser, Public, ResponseMessage, Roles } from '../../common/decorators';
+import { UserRole } from '../../common/enums';
+import {
+  CreatePlaceReportDto,
+  ListPlaceReportsQueryDto,
+  UpdatePlaceReportDto,
+} from './dto/place-report.dto';
+import { PlaceReportsService } from './place-reports.service';
 import {
   ListPlacesQueryDto,
   NearbyPlacesQueryDto,
@@ -10,7 +18,10 @@ import { PlacesService } from './places.service';
 @ApiTags('Places')
 @Controller()
 export class PlacesController {
-  constructor(private readonly placesService: PlacesService) {}
+  constructor(
+    private readonly placesService: PlacesService,
+    private readonly reportsService: PlaceReportsService,
+  ) {}
 
   @Public()
   @Get('places')
@@ -53,5 +64,41 @@ export class PlacesController {
     @Query() query: ListPlacesQueryDto,
   ) {
     return this.placesService.listByDestination(destinationId, query);
+  }
+
+  @Post('places/:id/reports')
+  @HttpCode(201)
+  @ApiBearerAuth('access-token')
+  @Throttle({ default: { limit: 10, ttl: 3_600_000 } })
+  @ResponseMessage('Thanks! Your report was sent')
+  @ApiOperation({ summary: 'Report wrong information about a place (login required, rate limited)' })
+  report(
+    @CurrentUser('id') userId: string,
+    @Param('id') placeId: string,
+    @Body() dto: CreatePlaceReportDto,
+  ) {
+    return this.reportsService.create(userId, placeId, dto);
+  }
+}
+
+@ApiTags('Admin')
+@ApiBearerAuth('access-token')
+@Roles(UserRole.ADMIN)
+@Controller('admin/place-reports')
+export class AdminPlaceReportsController {
+  constructor(private readonly reportsService: PlaceReportsService) {}
+
+  @Get()
+  @ResponseMessage('Place reports retrieved successfully')
+  @ApiOperation({ summary: 'List place reports' })
+  list(@Query() query: ListPlaceReportsQueryDto) {
+    return this.reportsService.list(query);
+  }
+
+  @Patch(':reportId')
+  @ResponseMessage('Place report updated')
+  @ApiOperation({ summary: 'Resolve, dismiss or reopen a place report' })
+  update(@Param('reportId') reportId: string, @Body() dto: UpdatePlaceReportDto) {
+    return this.reportsService.update(reportId, dto);
   }
 }

@@ -10,9 +10,13 @@ import {
   IsOptional,
   IsString,
   Length,
+  Matches,
   Min,
+  ArrayMaxSize,
+  ArrayNotEmpty,
   ValidateNested,
 } from 'class-validator';
+import { HH_MM } from '../../places/dto/places.dto';
 import { ItineraryItemType } from '../../../common/enums';
 
 export class CreateItineraryDayDto {
@@ -21,7 +25,7 @@ export class CreateItineraryDayDto {
   @Min(1)
   dayNumber: number;
 
-  @ApiPropertyOptional({ example: '2027-01-10' })
+  @ApiPropertyOptional({ example: '2027-01-10', description: 'Must be within the trip dates' })
   @IsOptional()
   @IsDateString()
   date?: string;
@@ -57,33 +61,43 @@ export class CreateItineraryItemDto {
   @IsNotEmpty()
   dayId: string;
 
-  @ApiProperty({ enum: ItineraryItemType, example: ItineraryItemType.PLACE })
+  @ApiPropertyOptional({
+    enum: ItineraryItemType,
+    example: ItineraryItemType.PLACE,
+    description: 'Defaults to PLACE when placeId is given, otherwise CUSTOM',
+  })
+  @IsOptional()
   @IsEnum(ItineraryItemType)
-  type: ItineraryItemType;
+  type?: ItineraryItemType;
 
-  @ApiPropertyOptional({ example: 'place-uuid' })
+  @ApiPropertyOptional({
+    example: 'place-uuid',
+    description:
+      'With only placeId, the server fills name, latitude/longitude, locationName (address) and durationMinutes from the place',
+  })
   @IsOptional()
   @IsString()
   placeId?: string;
 
-  @ApiProperty({ example: 'Baga Beach' })
+  @ApiPropertyOptional({ example: 'Baga Beach', description: 'Required unless placeId is given' })
+  @IsOptional()
   @IsString()
   @IsNotEmpty()
-  name: string;
+  name?: string;
 
   @ApiPropertyOptional({ example: 'Visit the beach' })
   @IsOptional()
   @IsString()
   description?: string;
 
-  @ApiPropertyOptional({ example: '09:00' })
+  @ApiPropertyOptional({ example: '09:00', description: "HH:mm in the place's local time" })
   @IsOptional()
-  @IsString()
+  @Matches(HH_MM, { message: 'startTime must be in HH:mm format' })
   startTime?: string;
 
-  @ApiPropertyOptional({ example: '11:00' })
+  @ApiPropertyOptional({ example: '11:00', description: 'HH:mm, later than startTime' })
   @IsOptional()
-  @IsString()
+  @Matches(HH_MM, { message: 'endTime must be in HH:mm format' })
   endTime?: string;
 
   @ApiPropertyOptional({ example: 120 })
@@ -118,7 +132,7 @@ export class CreateItineraryItemDto {
   @Type(() => EstimatedCostDto)
   estimatedCost?: EstimatedCostDto;
 
-  @ApiPropertyOptional({ example: 1 })
+  @ApiPropertyOptional({ example: 1, description: 'Position in the day (1 = first). Defaults to last.' })
   @IsOptional()
   @IsInt()
   @Min(1)
@@ -130,18 +144,51 @@ export class CreateItineraryItemDto {
   externalBookingRef?: string;
 }
 
+/** dayId + order move the item to another day and/or position. */
 export class UpdateItineraryItemDto extends PartialType(
   CreateItineraryItemDto,
 ) {}
 
-export class ReorderItineraryDto {
+export class ItineraryMoveDto {
+  @ApiProperty({ example: 'item-uuid' })
+  @IsString()
+  @IsNotEmpty()
+  itemId: string;
+
   @ApiProperty({ example: 'day-uuid' })
   @IsString()
   @IsNotEmpty()
   dayId: string;
 
-  @ApiProperty({ type: [String], example: ['item-uuid-2', 'item-uuid-1'] })
+  @ApiProperty({ example: 1, description: 'Position in the target day (1 = first)' })
+  @IsInt()
+  @Min(1)
+  order: number;
+}
+
+/**
+ * Either { dayId, itemIds } to set the order of one day, or
+ * { moves: [{ itemId, dayId, order }] } to move items between days. Moves are applied in order.
+ */
+export class ReorderItineraryDto {
+  @ApiPropertyOptional({ example: 'day-uuid' })
+  @IsOptional()
+  @IsString()
+  @IsNotEmpty()
+  dayId?: string;
+
+  @ApiPropertyOptional({ type: [String], example: ['item-uuid-2', 'item-uuid-1'] })
+  @IsOptional()
   @IsArray()
   @IsString({ each: true })
-  itemIds: string[];
+  itemIds?: string[];
+
+  @ApiPropertyOptional({ type: [ItineraryMoveDto] })
+  @IsOptional()
+  @IsArray()
+  @ArrayNotEmpty()
+  @ArrayMaxSize(200)
+  @ValidateNested({ each: true })
+  @Type(() => ItineraryMoveDto)
+  moves?: ItineraryMoveDto[];
 }

@@ -8,7 +8,7 @@ import { InjectModel } from '@nestjs/mongoose';
 import { Model } from 'mongoose';
 import {
   AiJobStatus,
-  EntityStatus,
+  PlaceStatus,
   InvitationStatus,
   ItineraryItemType,
   NotificationType,
@@ -95,7 +95,7 @@ export class AiPlannerService {
 
     const [places, prefs] = await Promise.all([
       this.placeModel
-        .find({ destinationId: dto.destinationId, status: EntityStatus.ACTIVE })
+        .find({ destinationId: dto.destinationId, status: PlaceStatus.ACTIVE })
         .sort({ rating: -1 })
         .limit(30)
         .exec(),
@@ -128,7 +128,6 @@ export class AiPlannerService {
           name: p.name,
           category: p.category,
           description: p.description,
-          estimatedVisitMinutes: p.estimatedVisitMinutes,
         })),
       },
     };

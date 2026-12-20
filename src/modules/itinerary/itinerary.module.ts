@@ -1,9 +1,9 @@
 import { Module } from '@nestjs/common';
-import { ItineraryController } from './itinerary.controller';
+import { ItineraryController, SharedItineraryController } from './itinerary.controller';
 import { ItineraryService } from './itinerary.service';
 
 @Module({
-  controllers: [ItineraryController],
+  controllers: [ItineraryController, SharedItineraryController],
   providers: [ItineraryService],
 })
 export class ItineraryModule {}

@@ -6,7 +6,7 @@ import {
 import { InjectModel } from '@nestjs/mongoose';
 import { Model } from 'mongoose';
 import { buildPaginationMeta } from '../../common/dto/pagination.dto';
-import { EntityStatus } from '../../common/enums';
+import { EntityStatus, PUBLIC_PLACE_STATUSES } from '../../common/enums';
 import {
   Destination,
   DestinationDocument,
@@ -116,7 +116,7 @@ export class DestinationsService {
     }
 
     const relatedPlaces = await this.placeModel
-      .find({ destinationId: id, status: EntityStatus.ACTIVE })
+      .find({ destinationId: id, status: { $in: PUBLIC_PLACE_STATUSES } })
       .sort({ rating: -1 })
       .limit(20)
       .exec();

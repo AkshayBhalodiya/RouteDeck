@@ -841,8 +841,17 @@ export class AdminController {
     @Param('id') tripId: string,
     @Param('dayId') dayId: string,
   ) {
-    await this.dayModel.deleteOne({ _id: dayId, tripId });
+    const day = await this.dayModel.findOneAndDelete({ _id: dayId, tripId });
     await this.itemModel.deleteMany({ itineraryDayId: dayId, tripId });
+    if (day) {
+      // Keep day numbers continuous (1, 2, 3...) after a delete.
+      const later = await this.dayModel
+        .find({ tripId, dayNumber: { $gt: day.dayNumber } })
+        .sort({ dayNumber: 1 });
+      for (const d of later) {
+        await this.dayModel.updateOne({ _id: d._id }, { $set: { dayNumber: d.dayNumber - 1 } });
+      }
+    }
     return { id: dayId, deleted: true };
   }
 
