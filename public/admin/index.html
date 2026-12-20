@@ -214,17 +214,20 @@
                 <option value="IN_REVIEW">In review</option>
                 <option value="PUBLISHED">Published</option>
               </select>
+              <button id="places-verify-selected-btn" class="btn btn-secondary hidden">Mark verified</button>
               <button id="places-publish-selected-btn" class="btn btn-secondary hidden" data-admin-only>Publish selected</button>
               <button id="places-unpublish-selected-btn" class="btn btn-secondary hidden" data-admin-only>Unpublish selected</button>
               <button id="places-delete-selected-btn" class="btn btn-danger hidden" data-admin-only>Delete selected</button>
               <button id="places-delete-all-btn" class="btn btn-danger" data-admin-only>Delete all…</button>
               <button class="btn btn-secondary" data-open-import="places" data-admin-only>Import CSV / Excel</button>
+              <button id="places-export-btn" class="btn btn-secondary" data-admin-only>Export…</button>
               <button id="add-place-btn" class="btn btn-primary">+ Add Place</button>
             </div>
           </div>
+          <div class="quality-bar" id="places-quality" aria-label="Data quality filters"></div>
           <div class="card card-table table-wrap">
             <table>
-              <thead><tr><th class="col-check"><input type="checkbox" id="places-select-all" title="Select all shown places" aria-label="Select all shown places" /></th><th>Name</th><th>Category</th><th>Destination</th><th>Rating</th><th>Status</th><th>Publishing</th><th>Actions</th></tr></thead>
+              <thead><tr><th class="col-check"><input type="checkbox" id="places-select-all" title="Select all shown places" aria-label="Select all shown places" /></th><th>Name</th><th>Category</th><th>Destination</th><th>Rating</th><th>Status</th><th>Publishing</th><th title="Editor sections that have content">Complete</th><th>Verified</th><th>Actions</th></tr></thead>
               <tbody id="places-body"></tbody>
             </table>
           </div>
@@ -437,6 +440,7 @@
         </div>
         <div class="pe-header-actions">
           <span id="pe-completeness" class="pe-completeness"></span>
+          <button type="button" id="pe-verify" class="btn btn-secondary btn-sm hidden" title="Set the last verified date to today">Mark as verified</button>
           <button type="button" id="close-place-modal" class="btn btn-secondary btn-sm">Close</button>
         </div>
       </div>
@@ -541,7 +545,16 @@
         <h3 id="import-title">Import</h3>
         <button id="close-import-modal" class="btn btn-secondary btn-sm">Close</button>
       </div>
+      <div class="segmented import-kind hidden" id="import-kind" role="tablist" aria-label="What to import">
+        <button type="button" class="seg-btn" data-import-kind="places" role="tab">Places</button>
+        <button type="button" class="seg-btn" data-import-kind="hours" role="tab">Opening hours</button>
+        <button type="button" class="seg-btn" data-import-kind="prices" role="tab">Prices</button>
+      </div>
       <p id="import-desc" class="page-desc" style="margin-bottom:12px;"></p>
+      <label class="checkbox-row import-update hidden" id="import-update-wrap">
+        <input type="checkbox" id="import-update" />
+        Update places that already exist (matched by slug). Only filled cells are changed.
+      </label>
       <div class="import-templates">
         <span>Download template:</span>
         <button type="button" class="btn btn-secondary btn-sm" data-import-template="xlsx">Excel (.xlsx)</button>
@@ -559,6 +572,35 @@
         </div>
       </form>
       <div id="import-results"></div>
+    </div>
+  </div>
+
+  <div id="export-modal" class="modal-backdrop hidden">
+    <div class="modal" style="max-width: 520px;">
+      <div class="modal-header">
+        <h3>Export places</h3>
+        <button id="close-export-modal" class="btn btn-secondary btn-sm">Close</button>
+      </div>
+      <form id="export-form">
+        <div class="form-group">
+          <label for="export-entity">What to export</label>
+          <select id="export-entity">
+            <option value="places">Places (one row per place)</option>
+            <option value="hours">Opening hours (one row per period or closure)</option>
+            <option value="prices">Prices (one row per price)</option>
+          </select>
+        </div>
+        <div class="form-group">
+          <label for="export-format">Format</label>
+          <select id="export-format">
+            <option value="xlsx">Excel (.xlsx)</option>
+            <option value="csv">CSV</option>
+          </select>
+        </div>
+        <p id="export-scope" class="page-desc"></p>
+        <p class="page-desc">The file uses the import columns, so you can edit it and import it back.</p>
+        <button type="submit" id="export-submit" class="btn btn-primary btn-full">Download</button>
+      </form>
     </div>
   </div>
 

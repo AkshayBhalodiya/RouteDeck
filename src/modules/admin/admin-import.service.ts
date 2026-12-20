@@ -34,18 +34,20 @@ import {
 import { Trip, TripDocument } from '../../database/schemas/trip.schema';
 import { User, UserDocument } from '../../database/schemas/user.schema';
 import { CreateDestinationDto } from '../destinations/dto/destinations.dto';
-import { CreatePlaceDto } from '../places/dto/places.dto';
+import { CreatePlaceDto, UpdatePlaceDto } from '../places/dto/places.dto';
 import { PlacesService } from '../places/places.service';
 import { MasterDataKind } from '../../database/schemas/master-data.schema';
 import { MasterDataService } from '../master-data/master-data.service';
 
-export type ImportEntity = 'destinations' | 'places' | 'trips' | 'itineraries';
+export type ImportEntity = 'destinations' | 'places' | 'trips' | 'itineraries' | 'hours' | 'prices';
 
 export const IMPORT_ENTITIES: ImportEntity[] = [
   'destinations',
   'places',
   'trips',
   'itineraries',
+  'hours',
+  'prices',
 ];
 
 export const MAX_IMPORT_ROWS = 2000;
@@ -55,7 +57,7 @@ type RawRow = Record<string, CellValue>;
 
 export interface ImportRowResult {
   row: number; // spreadsheet row number (header = 1)
-  status: 'created' | 'valid' | 'skipped' | 'error';
+  status: 'created' | 'updated' | 'valid' | 'skipped' | 'error';
   message?: string;
   id?: string;
   label?: string;
@@ -66,6 +68,7 @@ export interface ImportSummary {
   dryRun: boolean;
   totalRows: number;
   created: number;
+  updated: number;
   valid: number;
   skipped: number;
   failed: number;
@@ -107,6 +110,8 @@ const COLUMNS: Record<ImportEntity, Record<string, string[]>> = {
     latitude: ['latitude', 'lat'],
     longitude: ['longitude', 'lng', 'lon', 'long'],
     images: ['images', 'imageurls', 'image', 'imageurl', 'gallery'],
+    imageCaptions: ['imagecaptions', 'captions'],
+    imageCredits: ['imagecredits', 'credits', 'imagecredit', 'credit'],
     rating: ['rating'],
     reviewCount: ['reviewcount', 'reviews'],
     shortDescription: ['shortdescription', 'summary', 'tagline'],
@@ -126,6 +131,25 @@ const COLUMNS: Record<ImportEntity, Record<string, string[]>> = {
     status: ['status'],
     statusNote: ['statusnote'],
     publishState: ['publishstate', 'publish', 'workflow'],
+  },
+  hours: {
+    placeSlug: ['placeslug', 'slug', 'place'],
+    day: ['day', 'weekday'],
+    date: ['date', 'specialdate'],
+    closed: ['closed'],
+    open: ['open', 'opens', 'opentime'],
+    close: ['close', 'closes', 'closetime'],
+    note: ['note', 'daynote'],
+    timezone: ['timezone', 'tz'],
+    hoursNote: ['hoursnote', 'generalnote'],
+  },
+  prices: {
+    placeSlug: ['placeslug', 'slug', 'place'],
+    isFree: ['isfree', 'free'],
+    label: ['label', 'ticket', 'pricelabel'],
+    amount: ['amount', 'price'],
+    currency: ['currency'],
+    feeNote: ['feenote', 'note'],
   },
   trips: {
     name: ['name', 'tripname', 'trip'],
@@ -165,6 +189,17 @@ const COLUMNS: Record<ImportEntity, Record<string, string[]>> = {
 };
 
 const TEMPLATE_SAMPLES: Record<ImportEntity, Record<string, any>[]> = {
+  hours: [
+    { placeSlug: 'fort-aguada', day: 'MON', date: '', closed: '', open: '09:30', close: '13:00', note: '', timezone: 'Asia/Kolkata', hoursNote: 'Last entry 17:30' },
+    { placeSlug: 'fort-aguada', day: 'MON', date: '', closed: '', open: '14:00', close: '18:00', note: '', timezone: '', hoursNote: '' },
+    { placeSlug: 'fort-aguada', day: 'TUE', date: '', closed: 'TRUE', open: '', close: '', note: '', timezone: '', hoursNote: '' },
+    { placeSlug: 'fort-aguada', day: '', date: '2027-01-26', closed: 'TRUE', open: '', close: '', note: 'Republic Day', timezone: '', hoursNote: '' },
+  ],
+  prices: [
+    { placeSlug: 'fort-aguada', isFree: 'FALSE', label: 'Indian adult', amount: 50, currency: 'INR', feeNote: 'Camera fee ₹25' },
+    { placeSlug: 'fort-aguada', isFree: '', label: 'Foreign adult', amount: 300, currency: 'INR', feeNote: '' },
+    { placeSlug: 'baga-beach', isFree: 'TRUE', label: '', amount: '', currency: '', feeNote: '' },
+  ],
   destinations: [
     {
       name: 'Goa',
@@ -197,6 +232,8 @@ const TEMPLATE_SAMPLES: Record<ImportEntity, Record<string, any>[]> = {
       latitude: 15.5553,
       longitude: 73.7517,
       images: 'https://cdn.example.com/baga-1.jpg|https://cdn.example.com/baga-2.jpg',
+      imageCaptions: 'Sunset|Shacks',
+      imageCredits: '© Jane Doe|CC BY 4.0 John Roe',
       rating: 4.4,
       reviewCount: 3200,
       shortDescription: 'Lively beach known for water sports and shacks',
@@ -228,6 +265,8 @@ const TEMPLATE_SAMPLES: Record<ImportEntity, Record<string, any>[]> = {
       latitude: 15.4925,
       longitude: 73.7735,
       images: '',
+      imageCaptions: '',
+      imageCredits: '',
       rating: 4.5,
       reviewCount: 1800,
       shortDescription: '17th-century Portuguese fort with a lighthouse',
@@ -372,7 +411,7 @@ export class AdminImportService {
     ws.getRow(1).font = { bold: true };
     samples.forEach((s) => ws.addRow(s));
     // Keep date/time columns as text so Excel doesn't reformat them.
-    ['startDate', 'endDate', 'dayDate', 'startTime', 'endTime'].forEach((key) => {
+    ['startDate', 'endDate', 'dayDate', 'startTime', 'endTime', 'date', 'open', 'close'].forEach((key) => {
       if (headers.includes(key)) ws.getColumn(key).numFmt = '@';
     });
 
@@ -422,6 +461,7 @@ export class AdminImportService {
         { col: 'category', note: `Required. One of: ${categories.join(', ')}` },
         { col: 'latitude / longitude', note: 'Required numbers.' },
         { col: 'images', note: 'Optional. Multiple URLs separated by | or ;' },
+        { col: 'imageCaptions / imageCredits', note: 'Optional. One per image, in the same order, separated by |. When imageCredits is filled, every image needs a credit (photographer or licence).' },
         { col: 'rating', note: 'Optional. 0 to 5.' },
         { col: 'reviewCount', note: 'Optional whole number.' },
         { col: 'shortDescription', note: 'Optional. One line, up to 200 characters.' },
@@ -436,6 +476,26 @@ export class AdminImportService {
         { col: 'status', note: `Optional. ${Object.values(PlaceStatus).join(', ')} (INACTIVE hides the place)` },
         { col: 'statusNote', note: 'Optional, e.g. "Closed for restoration till 15 Jan".' },
         { col: 'publishState', note: `Optional, default PUBLISHED. One of: ${Object.values(PlacePublishState).join(', ')}. Only PUBLISHED places are shown in the app.` },
+      ];
+    }
+    if (entity === 'hours') {
+      return [
+        { col: 'placeSlug', note: 'Required. The place whose hours are replaced. All rows of a place are read together.' },
+        { col: 'day', note: 'MON, TUE, WED, THU, FRI, SAT or SUN for the weekly hours. Leave empty on special-day rows.' },
+        { col: 'date', note: 'YYYY-MM-DD for a special day or holiday closure. Leave empty on weekly rows.' },
+        { col: 'closed', note: 'TRUE for a day that is closed all day (leave open/close empty).' },
+        { col: 'open / close', note: 'HH:mm (24h). One row per period: two rows for the same day = two periods. close earlier than open = past midnight.' },
+        { col: 'note', note: 'Optional, special days only, e.g. "Republic Day".' },
+        { col: 'timezone / hoursNote', note: 'Optional, read from the first row of the place that has them. Empty keeps the current values.' },
+        { col: 'Replace rule', note: 'The weekly hours and special days of each place in the file are replaced by the rows in the file. Days not listed become "hours not set".' },
+      ];
+    }
+    if (entity === 'prices') {
+      return [
+        { col: 'placeSlug', note: 'Required. The place whose entry fee is replaced. All rows of a place are read together.' },
+        { col: 'isFree', note: 'TRUE on a single row with no label = free entry. Otherwise worked out from the amounts.' },
+        { col: 'label / amount / currency', note: 'One row per price, e.g. "Foreign adult", 300, INR. Currency defaults to the destination currency.' },
+        { col: 'feeNote', note: 'Optional, read from the first row of the place that has it, e.g. "Camera fee ₹25".' },
       ];
     }
     if (entity === 'trips') {
@@ -717,6 +777,7 @@ export class AdminImportService {
       dryRun,
       totalRows: rows.length,
       created: count('created'),
+      updated: count('updated'),
       valid: count('valid'),
       skipped: count('skipped'),
       failed: count('error'),
@@ -826,7 +887,17 @@ export class AdminImportService {
 
   // ==================== PLACES ====================
 
-  async importPlaces(rawRows: RawRow[], dryRun: boolean, actorId?: string): Promise<ImportSummary> {
+  /**
+   * mode 'skip' (default): rows whose slug already exists are skipped.
+   * mode 'update': those places are updated with the non-empty cells of the row
+   * (empty cells leave the current value alone), e.g. to re-import an export.
+   */
+  async importPlaces(
+    rawRows: RawRow[],
+    dryRun: boolean,
+    actorId?: string,
+    mode: 'skip' | 'update' = 'skip',
+  ): Promise<ImportSummary> {
     const results: ImportRowResult[] = [];
     const seenSlugs = new Set<string>();
     const destCache = new Map<string, { id: string; currency: string } | null>();
@@ -846,17 +917,35 @@ export class AdminImportService {
     for (const raw of rawRows) {
       const rowNum = Number(raw.__row);
       const r = this.pick('places', raw);
-      const label = this.str(r.name);
+      let label = this.str(r.name);
       try {
-        if (!label) throw new Error('name is required');
-        const slug = this.slugify(this.str(r.slug) || label);
-        if (!slug) throw new Error('slug could not be generated from name');
+        const slugIn = this.str(r.slug);
+        const slug = this.slugify(slugIn || label || '');
+        if (!slug) throw new Error(mode === 'update' ? 'slug or name is required' : 'name is required');
+
+        if (seenSlugs.has(slug)) {
+          results.push({ row: rowNum, status: 'skipped', label: label || slug, message: `duplicate slug "${slug}" earlier in file` });
+          continue;
+        }
+        seenSlugs.add(slug);
+        const existing = await this.placeModel.findOne({ slug }).select('_id name category tags facilities').exec();
+        const updating = !!existing && mode === 'update';
+        label = label || existing?.name || slug;
+        if (existing && !updating) {
+          results.push({ row: rowNum, status: 'skipped', label, id: existing._id, message: `slug "${slug}" already exists` });
+          continue;
+        }
+        if (!updating && !this.str(r.name)) throw new Error('name is required');
 
         const destSlug = this.str(r.destinationSlug);
         const destIdIn = this.str(r.destinationId);
-        if (!destSlug && !destIdIn) throw new Error('destinationSlug or destinationId is required');
-        const dest = destIdIn ? await findDest(destIdIn, false) : await findDest(destSlug!, true);
-        if (!dest) throw new Error(`destination "${destIdIn || destSlug}" not found`);
+        let dest: { id: string; currency: string } | null | undefined;
+        if (destSlug || destIdIn) {
+          dest = destIdIn ? await findDest(destIdIn, false) : await findDest(destSlug!, true);
+          if (!dest) throw new Error(`destination "${destIdIn || destSlug}" not found`);
+        } else if (!updating) {
+          throw new Error('destinationSlug or destinationId is required');
+        }
 
         let openingHours: Record<string, any> | undefined;
         const hours = this.str(r.openingHours);
@@ -872,19 +961,33 @@ export class AdminImportService {
           }
         }
 
-        const imagesStr = this.str(r.images);
+        const imageUrls = this.list(r.images);
+        const credits = this.listKeepEmpty(r.imageCredits);
+        const captions = this.listKeepEmpty(r.imageCaptions);
+        let images: string[] | undefined;
+        let media: Record<string, any>[] | undefined;
+        if (imageUrls && credits) {
+          media = imageUrls.map((url, i) => {
+            if (!credits[i]) throw new Error(`imageCredits: image ${i + 1} needs a credit (photographer or licence)`);
+            return { url, credit: credits[i], ...(captions?.[i] ? { caption: captions[i] } : {}), isCover: i === 0, order: i + 1 };
+          });
+        } else if (imageUrls) {
+          images = imageUrls;
+        } else if (credits || captions) {
+          throw new Error('imageCredits/imageCaptions need an images column');
+        }
+
         const payload: Record<string, any> = {
-          destinationId: dest.id,
-          name: label,
-          slug,
+          destinationId: dest?.id,
+          name: this.str(r.name),
+          slug: updating ? (slugIn ? slug : undefined) : slug,
           category: this.code(r.category),
           description: this.str(r.description),
           address: this.str(r.address),
           latitude: this.num(r.latitude, 'latitude'),
           longitude: this.num(r.longitude, 'longitude'),
-          images: imagesStr
-            ? imagesStr.split(/[|;\n]/).map((x) => x.trim()).filter(Boolean)
-            : undefined,
+          images,
+          media,
           rating: this.num(r.rating, 'rating'),
           reviewCount: this.num(r.reviewCount, 'reviewCount'),
           shortDescription: this.str(r.shortDescription),
@@ -922,45 +1025,223 @@ export class AdminImportService {
           statusNote: this.str(r.statusNote),
         };
         Object.keys(payload).forEach((k) => payload[k] === undefined && delete payload[k]);
-        const publishState =
-          this.enumVal(r.publishState, PlacePublishState, 'publishState') || PlacePublishState.PUBLISHED;
+        // An existing price list is kept when the row only says free / not free.
+        if (updating && payload.entryFee && !payload.entryFee.isFree) delete payload.entryFee;
+        const publishStateIn = this.enumVal(r.publishState, PlacePublishState, 'publishState');
+        const publishState = publishStateIn || PlacePublishState.PUBLISHED;
 
-        const dto = plainToInstance(CreatePlaceDto, payload);
+        const dto = plainToInstance(updating ? UpdatePlaceDto : CreatePlaceDto, payload);
         const errors = await validate(dto, { whitelist: true, forbidNonWhitelisted: true });
         if (errors.length) throw new Error(this.flattenErrors(errors).join('; '));
         const masterErrors = (
           await Promise.all([
-            this.masterData.check(MasterDataKind.CATEGORY, payload.category ? [payload.category] : []),
-            this.masterData.check(MasterDataKind.TAG, payload.tags || []),
-            this.masterData.check(MasterDataKind.FACILITY, payload.facilities || []),
+            this.masterData.check(MasterDataKind.CATEGORY, payload.category ? [payload.category] : [], existing ? [existing.category] : []),
+            this.masterData.check(MasterDataKind.TAG, payload.tags || [], existing?.tags || []),
+            this.masterData.check(MasterDataKind.FACILITY, payload.facilities || [], existing?.facilities || []),
           ])
         ).filter(Boolean);
         if (masterErrors.length) throw new Error(masterErrors.join('; '));
 
-        if (seenSlugs.has(slug)) {
-          results.push({ row: rowNum, status: 'skipped', label, message: `duplicate slug "${slug}" earlier in file` });
-          continue;
-        }
-        seenSlugs.add(slug);
-        const existing = await this.placeModel.findOne({ slug }).select('_id').exec();
-        if (existing) {
-          results.push({ row: rowNum, status: 'skipped', label, id: existing._id, message: `slug "${slug}" already exists` });
+        if (dryRun) {
+          results.push({ row: rowNum, status: 'valid', label, ...(updating ? { id: existing!._id, message: 'will update the existing place' } : {}) });
           continue;
         }
 
-        if (dryRun) {
-          results.push({ row: rowNum, status: 'valid', label });
+        if (updating) {
+          // Same path as the admin editor: validation, master data rules and audit trail.
+          const { changes } = await this.placesService.updateWithChanges(existing!._id, dto as UpdatePlaceDto, actorId);
+          results.push({
+            row: rowNum,
+            status: changes.length ? 'updated' : 'skipped',
+            label,
+            id: existing!._id,
+            ...(changes.length ? { message: `changed: ${changes.map((c) => c.field).join(', ')}` } : { message: 'no changes' }),
+          });
           continue;
         }
 
         // Same path as the admin API, so media, entry fee and hours are normalized identically.
-        const created: any = await this.placesService.create(dto, { actorId, publishState });
+        const created: any = await this.placesService.create(dto as CreatePlaceDto, { actorId, publishState });
         results.push({ row: rowNum, status: 'created', label, id: created.id });
       } catch (err: any) {
         results.push({ row: rowNum, status: 'error', label, message: this.errMsg(err) });
       }
     }
     return this.summarize('places', dryRun, results);
+  }
+
+  // ==================== OPENING HOURS & PRICES (C2) ====================
+
+  /** Groups rows by placeSlug and loads each place once. */
+  private async groupByPlace(entity: ImportEntity, rawRows: RawRow[]) {
+    const groups = new Map<string, { rows: { rowNum: number; r: Record<string, CellValue> }[] }>();
+    const orphans: ImportRowResult[] = [];
+    for (const raw of rawRows) {
+      const r = this.pick(entity, raw);
+      const rowNum = Number(raw.__row);
+      const slug = this.str(r.placeSlug)?.toLowerCase();
+      if (!slug) {
+        orphans.push({ row: rowNum, status: 'error', message: 'placeSlug is required' });
+        continue;
+      }
+      if (!groups.has(slug)) groups.set(slug, { rows: [] });
+      groups.get(slug)!.rows.push({ rowNum, r });
+    }
+    const places = await this.placeModel
+      .find({ slug: { $in: [...groups.keys()] } })
+      .select('_id slug name destinationId openingHours entryFee')
+      .lean()
+      .exec();
+    const bySlug = new Map(places.map((p: any) => [p.slug, p]));
+    return { groups, orphans, bySlug };
+  }
+
+  /** Writes one place's new value (or reports it), giving every row of the place the same result. */
+  private async applyGroup(
+    results: ImportRowResult[],
+    rows: { rowNum: number }[],
+    place: any,
+    patch: Record<string, any>,
+    dryRun: boolean,
+    actorId?: string,
+  ) {
+    const dto = plainToInstance(UpdatePlaceDto, patch);
+    const errors = await validate(dto, { whitelist: true, forbidNonWhitelisted: true });
+    if (errors.length) throw new Error(this.flattenErrors(errors).join('; '));
+    if (dryRun) {
+      rows.forEach((x) => results.push({ row: x.rowNum, status: 'valid', label: place.name, id: place._id }));
+      return;
+    }
+    const { changes } = await this.placesService.updateWithChanges(place._id, dto, actorId);
+    rows.forEach((x, i) =>
+      results.push({
+        row: x.rowNum,
+        status: changes.length ? 'updated' : 'skipped',
+        label: place.name,
+        id: place._id,
+        ...(i === 0 ? { message: changes.length ? 'replaced' : 'no changes' } : {}),
+      }),
+    );
+  }
+
+  /**
+   * One row per opening period. The weekly hours and special days of every place
+   * in the file are replaced by the rows in the file.
+   */
+  async importHours(rawRows: RawRow[], dryRun: boolean, actorId?: string): Promise<ImportSummary> {
+    const { groups, orphans, bySlug } = await this.groupByPlace('hours', rawRows);
+    const results: ImportRowResult[] = [...orphans];
+    const DAYS = ['MON', 'TUE', 'WED', 'THU', 'FRI', 'SAT', 'SUN'];
+
+    for (const [slug, group] of groups) {
+      const place = bySlug.get(slug);
+      try {
+        if (!place) throw new Error(`place "${slug}" not found`);
+        const weekly = new Map<string, { day: string; closed?: boolean; periods: any[] }>();
+        const special = new Map<string, { date: string; closed?: boolean; periods: any[]; note?: string }>();
+        let timezone: string | undefined;
+        let hoursNote: string | undefined;
+        for (const { rowNum, r } of group.rows) {
+          const at = `row ${rowNum}: `;
+          try {
+            timezone = timezone || this.str(r.timezone);
+            hoursNote = hoursNote || this.str(r.hoursNote);
+            const dayIn = this.str(r.day)?.toUpperCase().slice(0, 3);
+            const date = this.date(r.date, 'date');
+            if (!!dayIn === !!date) throw new Error('fill either day or date');
+            if (dayIn && !DAYS.includes(dayIn)) throw new Error(`day must be one of ${DAYS.join(', ')}`);
+            const closed = this.bool(r.closed, 'closed') || false;
+            const open = this.time(r.open, 'open');
+            const close = this.time(r.close, 'close');
+            if (closed && (open || close)) throw new Error('a closed day has no open/close times');
+            if (!closed && (!open || !close)) throw new Error('open and close are required unless closed is TRUE');
+            const map: Map<string, any> = dayIn ? weekly : special;
+            const key = dayIn || date!;
+            const entry = map.get(key) || (dayIn ? { day: dayIn, periods: [] } : { date, periods: [] });
+            if (closed) entry.closed = true;
+            else entry.periods.push({ open, close });
+            if (entry.closed && entry.periods.length) throw new Error(`${key} is both closed and has periods`);
+            if (!dayIn && this.str(r.note)) entry.note = this.str(r.note);
+            map.set(key, entry);
+          } catch (err: any) {
+            throw new Error(at + this.errMsg(err));
+          }
+        }
+        const clean = (e: any) => {
+          const out: any = { ...e };
+          if (out.closed) delete out.periods;
+          else delete out.closed;
+          return out;
+        };
+        const current = place.openingHours && typeof place.openingHours === 'object' ? place.openingHours : {};
+        const openingHours: Record<string, any> = {
+          ...(timezone || current.timezone ? { timezone: timezone || current.timezone } : {}),
+          weekly: DAYS.filter((d) => weekly.has(d)).map((d) => clean(weekly.get(d))),
+          specialDays: [...special.values()].sort((a, b) => a.date.localeCompare(b.date)).map(clean),
+          ...(hoursNote || current.note ? { note: hoursNote || current.note } : {}),
+        };
+        if (!openingHours.weekly.length) delete openingHours.weekly;
+        if (!openingHours.specialDays.length) delete openingHours.specialDays;
+        await this.applyGroup(results, group.rows, place, { openingHours }, dryRun, actorId);
+      } catch (err: any) {
+        group.rows.forEach((x, i) =>
+          results.push({ row: x.rowNum, status: 'error', label: place?.name || slug, message: i === 0 ? this.errMsg(err) : 'see the first row of this place' }),
+        );
+      }
+    }
+    results.sort((a, b) => a.row - b.row);
+    return this.summarize('hours', dryRun, results);
+  }
+
+  /** One row per price. The entry fee of every place in the file is replaced. */
+  async importPrices(rawRows: RawRow[], dryRun: boolean, actorId?: string): Promise<ImportSummary> {
+    const { groups, orphans, bySlug } = await this.groupByPlace('prices', rawRows);
+    const results: ImportRowResult[] = [...orphans];
+    const destIds = [...new Set([...bySlug.values()].map((p: any) => p.destinationId))];
+    const dests = await this.destinationModel.find({ _id: { $in: destIds } }).select('localCurrency').lean().exec();
+    const currencyOf = new Map(dests.map((d: any) => [d._id, d.localCurrency || 'USD']));
+
+    for (const [slug, group] of groups) {
+      const place = bySlug.get(slug);
+      try {
+        if (!place) throw new Error(`place "${slug}" not found`);
+        const prices: { label: string; amount: number; currency: string }[] = [];
+        let freeFlag: boolean | undefined;
+        let note: string | undefined;
+        for (const { rowNum, r } of group.rows) {
+          try {
+            const free = this.bool(r.isFree, 'isFree');
+            if (free !== undefined) freeFlag = freeFlag === undefined ? free : freeFlag && free;
+            note = note || this.str(r.feeNote);
+            const labelIn = this.str(r.label);
+            const amount = this.num(r.amount, 'amount');
+            if (!labelIn && amount === undefined) continue; // flag / note only row
+            if (!labelIn) throw new Error('label is required for a price');
+            if (amount === undefined || amount < 0) throw new Error('amount must be 0 or more');
+            const currency = (this.str(r.currency) || currencyOf.get(place.destinationId) || 'USD').toUpperCase();
+            if (!/^[A-Z]{3}$/.test(currency)) throw new Error('currency must be a 3-letter code');
+            prices.push({ label: labelIn, amount, currency });
+          } catch (err: any) {
+            throw new Error(`row ${rowNum}: ${this.errMsg(err)}`);
+          }
+        }
+        const anyPaid = prices.some((p) => p.amount > 0);
+        if (freeFlag === true && anyPaid) throw new Error('isFree is TRUE but a price is above 0');
+        if (freeFlag === undefined && !prices.length) throw new Error('add a price row or set isFree');
+        const entryFee: Record<string, any> = {
+          isFree: freeFlag ?? !anyPaid,
+          ...(prices.length ? { prices } : {}),
+          ...(note ? { note } : {}),
+        };
+        await this.applyGroup(results, group.rows, place, { entryFee }, dryRun, actorId);
+      } catch (err: any) {
+        group.rows.forEach((x, i) =>
+          results.push({ row: x.rowNum, status: 'error', label: place?.name || slug, message: i === 0 ? this.errMsg(err) : 'see the first row of this place' }),
+        );
+      }
+    }
+    results.sort((a, b) => a.row - b.row);
+    return this.summarize('prices', dryRun, results);
   }
 
   // ==================== TRIPS ====================
@@ -1247,6 +1528,12 @@ export class AdminImportService {
       const own = Object.values(e.constraints || {}).map((m) => (prefix ? `${path}: ${m}` : m));
       return [...own, ...this.flattenErrors(e.children || [], path)];
     });
+  }
+
+  /** Like list(), but keeps empty items so they line up with another list (e.g. captions with images). */
+  private listKeepEmpty(v: CellValue | undefined): string[] | undefined {
+    const s = this.str(v);
+    return s ? s.split('|').map((x) => x.trim()) : undefined;
   }
 
   private list(v: CellValue | undefined): string[] | undefined {

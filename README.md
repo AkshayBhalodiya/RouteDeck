@@ -126,6 +126,35 @@ at least 600x400 px. The type and size are read from the file's bytes, not its n
 - `contactInfo.phone` must be in international format: `+`, country code, 8-15 digits in total.
 - `contactInfo.website`, `website` and `bookingUrl` must be full `https://` links.
 
+## Data quality, verification and bulk export
+
+**Completeness score.** Admin place responses include `completeness: { score, total, missing }`, counted over nine
+sections: description (short and long), address, photos, opening hours, entry fee, visit info, tags or facilities,
+tips or rules, contact or links. The Places screen shows it as "7/9" with the missing sections in a tooltip.
+
+**Quality filters.** `GET /api/v1/admin/places` (and the export) accept `missing=hours,price,...` (places missing all
+listed sections) and `unverified=true` (never verified, or last verified more than 6 months ago).
+`GET /api/v1/admin/places/quality` returns the counts for each filter, using the same search, destination and state
+filters as the list. Both use the same rules, so a count always matches the filtered list.
+
+**Mark as verified.** `POST /api/v1/admin/places/:id/verify` and `POST /api/v1/admin/places/bulk-verify { ids }`
+(Admin, Editor) set `lastVerifiedAt` to now, record who did it, and write an audit entry. Admin responses include
+`verificationStale`. None of these fields reach the public API.
+
+**Export (Admin).** `GET /api/v1/admin/export/places|hours|prices?format=xlsx|csv` plus any list filter. The files use the
+import columns, so they can be edited and imported back. Places exports add read-only columns (`id`, `lastVerifiedAt`,
+`completeness`, `missingSections`, `updatedAt`), which the import ignores. Up to 20,000 places per export.
+
+**Import (Admin).**
+- `POST /api/v1/admin/import/places?mode=update` updates places whose slug already exists, using only the filled cells.
+  Without `mode=update`, existing slugs are still skipped.
+- `POST /api/v1/admin/import/hours`: one row per period (`placeSlug, day, open, close`), a closed day (`closed=true`) or
+  a holiday closure (`date`). Replaces all opening hours of each place in the file.
+- `POST /api/v1/admin/import/prices`: one row per price (`placeSlug, isFree, label, amount, currency, feeNote`). The
+  currency defaults to the destination's. Replaces the entry fee of each place in the file.
+- If any row of a place has an error, that place is left unchanged. Imports go through the same validation and audit
+  trail as the editor. `?dryRun=true` validates without saving.
+
 ## Place details
 
 `GET /api/v1/places/:id` returns the place plus these optional sections. **A section that has no data is left out of the

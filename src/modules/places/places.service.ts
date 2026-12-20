@@ -40,6 +40,7 @@ import {
   toAdminPlace,
 } from '../../database/schemas/place.schema';
 import { MasterDataKind } from '../../database/schemas/master-data.schema';
+import { isStale, placeCompleteness, QUALITY_SECTIONS } from './place-quality';
 import { MASTER_FIELD, MasterDataService } from '../master-data/master-data.service';
 import {
   CreatePlaceDto,
@@ -515,6 +516,70 @@ export class PlacesService {
       touched,
     );
     return { place: toAdminPlace(updated!), changes };
+  }
+
+  // ==================== DATA QUALITY (C2) ====================
+
+  /** "Mark as verified": the place's details were checked today. */
+  async verify(id: string, actorId: string) {
+    const updated = await this.placeModel
+      .findByIdAndUpdate(id, { $set: { lastVerifiedAt: new Date(), lastVerifiedBy: actorId } }, { new: true })
+      .exec();
+    if (!updated) throw new NotFoundException('Place not found');
+    return toAdminPlace(updated);
+  }
+
+  async bulkVerify(ids: string[], actorId: string) {
+    const res = await this.placeModel.updateMany(
+      { _id: { $in: ids } },
+      { $set: { lastVerifiedAt: new Date(), lastVerifiedBy: actorId } },
+    );
+    return { matched: ids.length, verified: res.modifiedCount };
+  }
+
+  /** Mongo filter used by the admin list, export and quality summary. */
+  adminFilter(query: ListPlacesQueryDto, extra?: Record<string, any> | null) {
+    const base = this.buildFilter(query, true);
+    const and = [...((base as any).$and || []), ...(extra ? [extra] : [])];
+    return and.length ? { $and: and } : {};
+  }
+
+  /** Every place matching the admin filters (for export), sorted by name. */
+  async findForExport(filter: Record<string, any>, max = 20000): Promise<Record<string, any>[]> {
+    const total = await this.placeModel.countDocuments(filter);
+    if (total > max) {
+      throw new ConflictException(`${total} places match. Narrow the filters to export at most ${max} at a time`);
+    }
+    return (await this.placeModel.find(filter).sort({ name: 1 }).lean().exec()) as Record<string, any>[];
+  }
+
+  /** Counts per missing section, stale verification and the average completeness. */
+  async qualitySummary(filter: Record<string, any>) {
+    const docs = await this.placeModel
+      .find(filter)
+      .select('shortDescription description address media images openingHours.weekly entryFee visitDuration bestTimeToVisit tags facilities tips rules contactInfo bookingUrl website lastVerifiedAt')
+      .lean()
+      .exec();
+    const counts: Record<string, number> = Object.fromEntries(QUALITY_SECTIONS.map((s) => [s, 0]));
+    let unverified = 0;
+    let scoreSum = 0;
+    let complete = 0;
+    const now = Date.now();
+    for (const d of docs) {
+      const c = placeCompleteness(d as any);
+      c.missing.forEach((s) => counts[s]++);
+      scoreSum += c.score;
+      if (!c.missing.length) complete++;
+      if (isStale(d as any, now)) unverified++;
+    }
+    return {
+      total: docs.length,
+      sections: QUALITY_SECTIONS.length,
+      averageScore: docs.length ? Number((scoreSum / docs.length).toFixed(1)) : 0,
+      complete,
+      missing: counts,
+      unverified,
+    };
   }
 
   // ==================== WORKFLOW (C3) ====================

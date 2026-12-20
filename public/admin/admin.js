@@ -259,8 +259,11 @@ function renderPlaces() {
         <td>${p.rating ?? '-'}</td>
         <td><span class="badge ${p.status === 'ACTIVE' ? 'badge-success' : 'badge-warning'}">${escapeHtml(p.status)}</span></td>
         <td>${publishStateBadge(p.publishState)}${p.reviewNote ? `<small class="workflow-note" title="Note from the reviewer">${escapeHtml(p.reviewNote)}</small>` : ''}</td>
+        <td>${completenessCell(p.completeness)}</td>
+        <td>${verifiedCell(p)}</td>
         <td class="actions-cell">
           <button class="btn btn-secondary btn-sm" data-edit-place="${escapeHtml(p.id)}">Edit</button>
+          <button class="btn btn-secondary btn-sm" data-place-verify="${escapeHtml(p.id)}" title="Checked today: set the last verified date">Verify</button>
           ${placeWorkflowButtons(p)}
           <button class="btn btn-secondary btn-sm" data-place-history="${escapeHtml(p.id)}">History</button>
           ${isAdmin() ? `<button class="btn btn-danger btn-sm" data-del-place="${escapeHtml(p.id)}">Delete</button>` : ''}
@@ -268,7 +271,7 @@ function renderPlaces() {
       </tr>`,
         )
         .join('')
-    : '<tr><td colspan="8" class="empty-state">No places found.</td></tr>';
+    : '<tr><td colspan="10" class="empty-state">No places found.</td></tr>';
   renderPager('places-pager', placesMeta, (page) => {
     placesQuery.page = page;
     loadPlaces();
@@ -292,18 +295,219 @@ function renderPager(elId, meta, onPage) {
   el.querySelector('[data-pager-next]').onclick = () => onPage(meta.page + 1);
 }
 
-function placesQueryString() {
-  const params = new URLSearchParams({ page: placesQuery.page, limit: placesQuery.limit });
+/** Filters shared by the list, the quality summary and the export. */
+function placesFilterParams({ quality = true } = {}) {
+  const params = new URLSearchParams();
   const q = ($('filter-places')?.value || '').trim();
   const state = $('filter-places-state')?.value || '';
   if (q) params.set('q', q);
   if (state) params.set('publishState', state);
+  if (quality) {
+    if (placesQualityFilter.missing.size) params.set('missing', [...placesQualityFilter.missing].join(','));
+    if (placesQualityFilter.unverified) params.set('unverified', 'true');
+  }
+  return params;
+}
+
+function placesQueryString() {
+  const params = placesFilterParams();
+  params.set('page', placesQuery.page);
+  params.set('limit', placesQuery.limit);
   return params.toString();
 }
 
+// ==================== PLACES: DATA QUALITY (C2) ====================
+const QUALITY_LABELS = {
+  description: 'Description',
+  address: 'Address',
+  photos: 'Photos',
+  hours: 'Opening hours',
+  price: 'Entry fee',
+  visit: 'Visit info',
+  tags: 'Tags / facilities',
+  tips: 'Tips / rules',
+  contact: 'Contact / links',
+};
+/** Chips shown in the quality bar, in this order. Each one filters by "missing". */
+const QUALITY_CHIPS = [
+  ['hours', 'Missing hours'],
+  ['price', 'Missing price'],
+  ['photos', 'No photos'],
+  ['description', 'Missing description'],
+  ['address', 'Missing address'],
+  ['visit', 'Missing visit info'],
+  ['tags', 'No tags'],
+  ['tips', 'No tips'],
+  ['contact', 'No contact'],
+];
+const placesQualityFilter = { missing: new Set(), unverified: false };
+let placesQuality = null;
+
+function completenessCell(c) {
+  if (!c) return '-';
+  const pct = c.score / c.total;
+  const cls = pct >= 0.8 ? 'good' : pct >= 0.5 ? 'mid' : 'low';
+  const tip = c.missing.length ? `Missing: ${c.missing.map((m) => QUALITY_LABELS[m] || m).join(', ')}` : 'All sections filled';
+  return `<span class="completeness completeness-${cls}" title="${escapeHtml(tip)}">
+    <span class="completeness-bar"><span style="width:${Math.round(pct * 100)}%"></span></span>${c.score}/${c.total}</span>`;
+}
+
+function verifiedCell(p) {
+  if (!p.lastVerifiedAt) return '<span class="verified-stale" title="Never verified">Never</span>';
+  const d = new Date(p.lastVerifiedAt);
+  const text = d.toLocaleDateString(undefined, { day: 'numeric', month: 'short', year: 'numeric' });
+  return p.verificationStale
+    ? `<span class="verified-stale" title="Not verified in the last 6 months">${escapeHtml(text)}</span>`
+    : `<span class="verified-ok" title="Last verified">${escapeHtml(text)}</span>`;
+}
+
+function renderPlaceQuality() {
+  const el = $('places-quality');
+  if (!el) return;
+  const qd = placesQuality;
+  if (!qd) {
+    el.innerHTML = '';
+    return;
+  }
+  const chip = (attrs, label, count, active) =>
+    `<button type="button" class="quality-chip ${active ? 'active' : ''}" ${attrs} aria-pressed="${active}">
+      ${escapeHtml(label)} <span class="quality-count">${count}</span></button>`;
+  const anyActive = placesQualityFilter.missing.size > 0 || placesQualityFilter.unverified;
+  el.innerHTML = `
+    <span class="quality-summary" title="Average completeness of the places in the current search">
+      <strong>${qd.averageScore}/${qd.sections}</strong> average · ${qd.complete} of ${qd.total} complete</span>
+    ${QUALITY_CHIPS.map(([key, label]) =>
+      chip(`data-quality-missing="${key}"`, label, qd.missing[key] ?? 0, placesQualityFilter.missing.has(key)),
+    ).join('')}
+    ${chip('data-quality-unverified', 'Not verified in 6 months', qd.unverified, placesQualityFilter.unverified)}
+    ${anyActive ? '<button type="button" class="btn btn-secondary btn-sm" data-quality-clear>Clear filters</button>' : ''}`;
+}
+
+let placeQualitySeq = 0;
+async function loadPlaceQuality() {
+  const seq = ++placeQualitySeq;
+  try {
+    const res = await api(`/admin/places/quality?${placesFilterParams({ quality: false })}`);
+    if (seq !== placeQualitySeq) return;
+    placesQuality = res.data;
+    renderPlaceQuality();
+  } catch (err) {
+    showToast(err.message, true);
+  }
+}
+
+$('places-quality').addEventListener('click', (e) => {
+  const missing = e.target.closest('[data-quality-missing]');
+  const unverified = e.target.closest('[data-quality-unverified]');
+  const clear = e.target.closest('[data-quality-clear]');
+  if (!missing && !unverified && !clear) return;
+  if (missing) {
+    const key = missing.dataset.qualityMissing;
+    if (placesQualityFilter.missing.has(key)) placesQualityFilter.missing.delete(key);
+    else placesQualityFilter.missing.add(key);
+  }
+  if (unverified) placesQualityFilter.unverified = !placesQualityFilter.unverified;
+  if (clear) {
+    placesQualityFilter.missing.clear();
+    placesQualityFilter.unverified = false;
+  }
+  renderPlaceQuality();
+  placesQuery.page = 1;
+  loadPlaces({ quality: false });
+});
+
+async function verifyPlaces(ids) {
+  if (!ids.length) return null;
+  if (ids.length === 1) {
+    const res = await api(`/admin/places/${ids[0]}/verify`, { method: 'POST', body: '{}' });
+    showToast('Marked as verified today');
+    return res.data;
+  }
+  const res = await api('/admin/places/bulk-verify', { method: 'POST', body: JSON.stringify({ ids }) });
+  showToast(`${res.data.verified} place(s) marked as verified today`);
+  return res.data;
+}
+
+async function verifySelectedPlaces() {
+  const ids = [...selectedPlaceIds];
+  if (!ids.length || !confirm(`Mark ${ids.length} selected place(s) as verified today? Only do this if their details were checked.`)) return;
+  try {
+    await verifyPlaces(ids);
+    selectedPlaceIds.clear();
+    loadPlaces();
+  } catch (err) {
+    showToast(err.message, true);
+  }
+}
+
+// ==================== PLACES: EXPORT (C2) ====================
+function openExportModal() {
+  const parts = [];
+  const q = ($('filter-places')?.value || '').trim();
+  const state = $('filter-places-state')?.value || '';
+  if (q) parts.push(`matching "${q}"`);
+  if (state) parts.push(`in state ${PUBLISH_STATE_BADGE[state]?.[1] || state}`);
+  placesQualityFilter.missing.forEach((m) => parts.push(`missing ${(QUALITY_LABELS[m] || m).toLowerCase()}`));
+  if (placesQualityFilter.unverified) parts.push('not verified in 6 months');
+  const total = placesMeta?.total ?? '?';
+  $('export-scope').textContent = parts.length
+    ? `Exports the ${total} place(s) in the current list: ${parts.join(', ')}.`
+    : `Exports all ${total} place(s). Use the search and filters first to export fewer.`;
+  $('export-modal').classList.remove('hidden');
+}
+
+async function downloadFile(path, fallbackName) {
+  const headers = {};
+  if (accessToken) headers.Authorization = `Bearer ${accessToken}`;
+  const res = await fetch(`${API_BASE}${path}`, { headers });
+  if (!res.ok) {
+    let msg = `Download failed (${res.status})`;
+    try {
+      const json = await res.json();
+      msg = json?.error?.details?.[0]?.message || json?.message || msg;
+    } catch (_) {
+      /* not JSON */
+    }
+    throw new Error(msg);
+  }
+  const name = /filename="([^"]+)"/.exec(res.headers.get('Content-Disposition') || '')?.[1] || fallbackName;
+  const blob = await res.blob();
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = name;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+
+$('places-export-btn').addEventListener('click', openExportModal);
+$('close-export-modal').addEventListener('click', () => $('export-modal').classList.add('hidden'));
+$('export-form').addEventListener('submit', async (e) => {
+  e.preventDefault();
+  const entity = $('export-entity').value;
+  const format = $('export-format').value;
+  const params = placesFilterParams();
+  params.set('format', format);
+  const btn = $('export-submit');
+  btn.disabled = true;
+  btn.textContent = 'Preparing…';
+  try {
+    await downloadFile(`/admin/export/${entity}?${params}`, `routedeck-${entity}.${format}`);
+    $('export-modal').classList.add('hidden');
+  } catch (err) {
+    showToast(err.message, true);
+  } finally {
+    btn.disabled = false;
+    btn.textContent = 'Download';
+  }
+});
+
 let placesLoadSeq = 0;
-async function loadPlaces() {
+async function loadPlaces({ quality = true } = {}) {
   const seq = ++placesLoadSeq;
+  if (quality) loadPlaceQuality();
   try {
     if (destinationsCache.length === 0) {
       const destRes = await api('/admin/destinations?limit=100');
@@ -783,6 +987,7 @@ $('filter-audit-type').addEventListener('change', () => {
 $('close-place-history-modal').addEventListener('click', () => $('place-history-modal').classList.add('hidden'));
 $('places-publish-selected-btn').addEventListener('click', () => bulkPublishSelected('publish'));
 $('places-unpublish-selected-btn').addEventListener('click', () => bulkPublishSelected('unpublish'));
+$('places-verify-selected-btn').addEventListener('click', verifySelectedPlaces);
 $('users-body').addEventListener('change', async (e) => {
   const id = e.target.dataset?.userRole;
   if (!id) return;
@@ -853,6 +1058,8 @@ function updatePlaceSelectionUi(rows) {
   $('places-publish-selected-btn').textContent = `Publish selected (${n})`;
   $('places-unpublish-selected-btn').classList.toggle('hidden', n === 0);
   $('places-unpublish-selected-btn').textContent = `Unpublish selected (${n})`;
+  $('places-verify-selected-btn').classList.toggle('hidden', n === 0);
+  $('places-verify-selected-btn').textContent = `Mark verified (${n})`;
   const all = $('places-select-all');
   const shownSelected = visiblePlaceIds.filter((id) => selectedPlaceIds.has(id)).length;
   all.checked = visiblePlaceIds.length > 0 && shownSelected === visiblePlaceIds.length;
@@ -1203,6 +1410,10 @@ document.addEventListener('click', async (e) => {
     }
     if (ds.placeFlow) await runPlaceWorkflow(ds.placeFlow, ds.placeId);
     if (ds.placeHistory) openPlaceHistory(ds.placeHistory);
+    if (ds.placeVerify) {
+      await verifyPlaces([ds.placeVerify]);
+      loadPlaces();
+    }
     if (ds.delUser && confirm('Soft-delete this user?')) {
       await api(`/admin/users/${ds.delUser}`, { method: 'DELETE' });
       showToast('User deleted');
@@ -1262,7 +1473,25 @@ const IMPORT_CONFIG = {
     title: 'Import Places & Attractions',
     desc:
       'Create many places at once. Required columns: name, destinationSlug (or destinationId), category, latitude, longitude. ' +
-      'Rows whose slug already exists are skipped.',
+      'Rows whose slug already exists are skipped, unless you tick "Update places that already exist".',
+    group: 'places',
+    canUpdate: true,
+    after: () => loadPlaces(),
+  },
+  hours: {
+    title: 'Import Opening Hours',
+    desc:
+      'One row per opening period: placeSlug, day (MON…SUN), open and close (HH:mm). Use closed=true for a closed day, ' +
+      'or a date (YYYY-MM-DD) for a holiday closure. All hours of each place in the file are replaced.',
+    group: 'places',
+    after: () => loadPlaces(),
+  },
+  prices: {
+    title: 'Import Prices',
+    desc:
+      'One row per price: placeSlug, label, amount, currency (defaults to the destination currency). Use isFree=true for a free place. ' +
+      'The entry fee of each place in the file is replaced.',
+    group: 'places',
     after: () => loadPlaces(),
   },
   trips: {
@@ -1293,6 +1522,7 @@ function openImportModal(entity, tripId = '', tripName = '') {
   importState.entity = entity;
   importState.tripId = tripId;
   importState.file = null;
+  renderImportKind();
   $('import-title').textContent = tripName ? `Import Itinerary — ${tripName}` : cfg.title;
   $('import-desc').textContent = tripId
     ? 'All rows are added to this trip, so the tripId / tripName columns can be left empty. Required: dayNumber. Add itemName to create an item on that day.'
@@ -1303,6 +1533,24 @@ function openImportModal(entity, tripId = '', tripName = '') {
   updateImportButtons();
   $('import-modal').classList.remove('hidden');
 }
+
+/** Places, hours and prices share one modal with a switch at the top. */
+function renderImportKind() {
+  const cfg = IMPORT_CONFIG[importState.entity];
+  const grouped = !!cfg.group;
+  $('import-kind').classList.toggle('hidden', !grouped);
+  document.querySelectorAll('[data-import-kind]').forEach((b) => b.classList.toggle('active', b.dataset.importKind === importState.entity));
+  $('import-update-wrap').classList.toggle('hidden', !cfg.canUpdate);
+  $('import-update').checked = false;
+}
+
+$('import-kind').addEventListener('click', (e) => {
+  const btn = e.target.closest('[data-import-kind]');
+  if (!btn || importState.busy || btn.dataset.importKind === importState.entity) return;
+  const file = importState.file;
+  openImportModal(btn.dataset.importKind);
+  if (file) setImportFile(file);
+});
 
 function updateImportButtons() {
   const disabled = !importState.file || importState.busy;
@@ -1362,6 +1610,7 @@ async function downloadImportTemplate(format) {
 
 const IMPORT_STATUS_BADGE = {
   created: ['badge-success', 'Created'],
+  updated: ['badge-success', 'Updated'],
   valid: ['badge-info', 'Valid'],
   skipped: ['badge-warning', 'Skipped'],
   error: ['badge-danger', 'Error'],
@@ -1370,7 +1619,10 @@ const IMPORT_STATUS_BADGE = {
 function renderImportResults(r) {
   const summary = r.dryRun
     ? `<span class="badge badge-info">${r.valid} ready to import</span>`
-    : `<span class="badge badge-success">${r.created} created</span>`;
+    : [
+        r.created || !r.updated ? `<span class="badge badge-success">${r.created} created</span>` : '',
+        r.updated ? `<span class="badge badge-success">${r.updated} updated</span>` : '',
+      ].join(' ');
   const rows = r.rows
     .map((row) => {
       const [cls, text] = IMPORT_STATUS_BADGE[row.status] || ['badge-secondary', row.status];
@@ -1409,13 +1661,18 @@ async function runImport(dryRun) {
     const params = new URLSearchParams();
     if (dryRun) params.set('dryRun', 'true');
     if (importState.entity === 'itineraries' && importState.tripId) params.set('tripId', importState.tripId);
+    if (IMPORT_CONFIG[importState.entity].canUpdate && $('import-update').checked) params.set('mode', 'update');
     const qs = params.toString() ? `?${params}` : '';
     const res = await apiUpload(`/admin/import/${importState.entity}${qs}`, importState.file);
     renderImportResults(res.data);
     if (!dryRun) {
       const { created, failed } = res.data;
-      showToast(`Imported ${created} record(s)${failed ? `, ${failed} failed` : ''}`, created === 0 && failed > 0);
-      if (created > 0) IMPORT_CONFIG[importState.entity].after();
+      const updated = res.data.updated || 0;
+      showToast(
+        `Imported ${created} record(s)${updated ? `, updated ${updated}` : ''}${failed ? `, ${failed} failed` : ''}`,
+        created + updated === 0 && failed > 0,
+      );
+      if (created + updated > 0) IMPORT_CONFIG[importState.entity].after();
     }
   } catch (err) {
     showToast(err.message, true);

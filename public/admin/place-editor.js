@@ -202,6 +202,7 @@ function peRenderShell() {
   note.classList.toggle('hidden', !p?.reviewNote);
   note.textContent = p?.reviewNote ? `Note from the reviewer: ${p.reviewNote}` : '';
 
+  $('pe-verify').classList.toggle('hidden', !p);
   $('pe-save-submit').classList.toggle('hidden', state !== 'DRAFT');
   $('pe-save-publish').classList.toggle('hidden', !isAdmin() || state === 'PUBLISHED');
   $('pe-save').textContent = p ? 'Save' : 'Save as draft';
@@ -1038,6 +1039,24 @@ $('close-place-modal').addEventListener('click', peClose);
 $('pe-save').addEventListener('click', () => peSave());
 $('pe-save-submit').addEventListener('click', () => peSave('submit'));
 $('pe-save-publish').addEventListener('click', () => peSave('publish'));
+$('pe-verify').addEventListener('click', async () => {
+  if (!pe.place) return;
+  if (pe.dirty && !confirm('You have unsaved changes. Mark as verified anyway? The changes stay in the form until you save.')) return;
+  const btn = $('pe-verify');
+  btn.disabled = true;
+  try {
+    const res = await api(`/admin/places/${pe.place.id}/verify`, { method: 'POST', body: '{}' });
+    pe.place.lastVerifiedAt = res.data.lastVerifiedAt;
+    const state = pe.place.publishState || 'DRAFT';
+    $('pe-subtitle').innerHTML = `${publishStateBadge(state)} <span>${escapeHtml(pe.place.slug)}</span> · verified ${escapeHtml(new Date(pe.place.lastVerifiedAt).toLocaleDateString())}`;
+    showToast('Marked as verified today');
+    loadPlaces();
+  } catch (err) {
+    showToast(err.message, true);
+  } finally {
+    btn.disabled = false;
+  }
+});
 $('place-form').addEventListener('submit', (e) => e.preventDefault());
 
 const panels = $('pe-panels');

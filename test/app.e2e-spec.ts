@@ -1176,6 +1176,193 @@ describe('RouteDeck Backend End-to-End Tests (MongoDB)', () => {
     });
   });
 
+  describe('10. Data quality, verification, export and bulk import (C2)', () => {
+    const admin = () => ({ Authorization: `Bearer ${adminToken}` });
+    const csv = (lines: string[]) => Buffer.from(lines.join('\n'), 'utf8');
+    const importCsv = (entity: string, lines: string[], qs = '') =>
+      request(app.getHttpServer())
+        .post(`/api/v1/admin/import/${entity}${qs}`)
+        .set(admin())
+        .attach('file', csv(lines), { filename: `e2e-${runId}-${entity}.csv`, contentType: 'text/csv' });
+
+    it('Each place has a completeness score; quality filters match the summary counts', async () => {
+      const list = await request(app.getHttpServer())
+        .get(`/api/v1/admin/places?destinationId=${destinationId}&limit=100`)
+        .set(admin())
+        .expect(200);
+      const rich = list.body.data.find((p: any) => p.id === secondPlaceId);
+      expect(rich.completeness).toMatchObject({ total: 9 });
+      expect(rich.completeness.missing).not.toContain('hours'); // hours were set in section 9
+      expect(rich.completeness.missing).not.toContain('contact');
+      expect(rich.completeness.score).toBe(9 - rich.completeness.missing.length);
+
+      const summary = await request(app.getHttpServer())
+        .get(`/api/v1/admin/places/quality?destinationId=${destinationId}`)
+        .set(admin())
+        .expect(200);
+      expect(summary.body.data.total).toBe(list.body.meta.total);
+      for (const section of ['hours', 'price', 'photos']) {
+        const filtered = await request(app.getHttpServer())
+          .get(`/api/v1/admin/places?destinationId=${destinationId}&missing=${section}&limit=100`)
+          .set(admin())
+          .expect(200);
+        expect(filtered.body.meta.total).toBe(summary.body.data.missing[section]);
+        filtered.body.data.forEach((p: any) => expect(p.completeness.missing).toContain(section));
+      }
+      const both = await request(app.getHttpServer())
+        .get(`/api/v1/admin/places?destinationId=${destinationId}&missing=hours,price&limit=100`)
+        .set(admin())
+        .expect(200);
+      both.body.data.forEach((p: any) => expect(p.completeness.missing).toEqual(expect.arrayContaining(['hours', 'price'])));
+      await request(app.getHttpServer()).get('/api/v1/admin/places?missing=nonsense').set(admin()).expect(400);
+      // Admin-only fields never reach the public API.
+      const pub = await request(app.getHttpServer()).get(`/api/v1/places/${placeId}`).expect(200);
+      expect(pub.body.data.completeness).toBeUndefined();
+      expect(pub.body.data.lastVerifiedBy).toBeUndefined();
+    });
+
+    it('"Mark as verified" sets lastVerifiedAt, clears the stale flag and is audited', async () => {
+      const unverifiedBefore = await request(app.getHttpServer())
+        .get(`/api/v1/admin/places?destinationId=${destinationId}&unverified=true&limit=100`)
+        .set(admin())
+        .expect(200);
+      expect(unverifiedBefore.body.data.map((p: any) => p.id)).toContain(secondPlaceId);
+
+      const res = await request(app.getHttpServer())
+        .post(`/api/v1/admin/places/${secondPlaceId}/verify`)
+        .set('Authorization', `Bearer ${editorToken}`)
+        .expect(201);
+      expect(new Date(res.body.data.lastVerifiedAt).getTime()).toBeGreaterThan(Date.now() - 60_000);
+      expect(res.body.data.verificationStale).toBe(false);
+
+      const unverifiedAfter = await request(app.getHttpServer())
+        .get(`/api/v1/admin/places?destinationId=${destinationId}&unverified=true&limit=100`)
+        .set(admin())
+        .expect(200);
+      expect(unverifiedAfter.body.data.map((p: any) => p.id)).not.toContain(secondPlaceId);
+
+      // Verified more than 6 months ago counts as stale again.
+      await connection
+        .collection('places')
+        .updateOne({ _id: placeId as any }, { $set: { lastVerifiedAt: new Date(Date.now() - 200 * 86_400_000) } });
+      const stale = await request(app.getHttpServer()).get(`/api/v1/admin/places/${placeId}`).set(admin()).expect(200);
+      expect(stale.body.data.verificationStale).toBe(true);
+
+      const bulk = await request(app.getHttpServer())
+        .post('/api/v1/admin/places/bulk-verify')
+        .set(admin())
+        .send({ ids: [placeId, secondPlaceId] })
+        .expect(201);
+      expect(bulk.body.data.verified).toBe(2);
+      await request(app.getHttpServer())
+        .post(`/api/v1/admin/places/${placeId}/verify`)
+        .set('Authorization', `Bearer ${userToken}`)
+        .expect(403);
+
+      const history = await request(app.getHttpServer())
+        .get(`/api/v1/admin/places/${secondPlaceId}/history`)
+        .set(admin())
+        .expect(200);
+      expect(history.body.data.map((l: any) => l.action)).toContain('PLACE_VERIFIED');
+    });
+
+    it('Exports places, hours and prices in the import format (Admin only)', async () => {
+      const hours = await request(app.getHttpServer())
+        .get(`/api/v1/admin/export/hours?format=csv&destinationId=${destinationId}`)
+        .set(admin())
+        .expect(200);
+      expect(hours.headers['content-type']).toContain('text/csv');
+      expect(hours.headers['content-disposition']).toMatch(/routedeck-hours-.*\.csv/);
+      const text = hours.text.replace(/^\uFEFF/, '');
+      const [header, ...lines] = text.trim().split(/\r?\n/);
+      expect(header.split(',')).toEqual(['placeSlug', 'day', 'date', 'closed', 'open', 'close', 'note', 'timezone', 'hoursNote', 'placeName']);
+      const mine = lines.filter((l) => l.startsWith(`e2e-baga-${runId}-draft,`));
+      expect(mine).toHaveLength(4); // MON x2, TUE closed, 2027-01-26 closed
+      expect(mine.join('\n')).toContain('16:00');
+
+      const places = await request(app.getHttpServer())
+        .get(`/api/v1/admin/export/places?destinationId=${destinationId}`)
+        .set(admin())
+        .buffer(true)
+        .parse((res, cb) => {
+          const chunks: Buffer[] = [];
+          res.on('data', (c: Buffer) => chunks.push(c));
+          res.on('end', () => cb(null, Buffer.concat(chunks)));
+        })
+        .expect(200);
+      expect(places.headers['content-type']).toContain('spreadsheetml');
+      expect((places.body as Buffer).subarray(0, 2).toString()).toBe('PK'); // a real .xlsx (zip)
+
+      await request(app.getHttpServer()).get('/api/v1/admin/export/prices').set('Authorization', `Bearer ${editorToken}`).expect(403);
+      await request(app.getHttpServer()).get('/api/v1/admin/export/users').set(admin()).expect(404);
+    });
+
+    it('Places import can update existing places; hours and prices import replace those sections', async () => {
+      const slug = `e2e-baga-${runId}-draft`;
+      const skip = await importCsv('places', ['slug,shortDescription', `${slug},Updated by import`]).expect(201);
+      expect(skip.body.data.rows[0].status).not.toBe('updated');
+
+      const dry = await importCsv('places', ['slug,shortDescription', `${slug},Updated by import`], '?mode=update&dryRun=true').expect(201);
+      expect(dry.body.data.rows[0]).toMatchObject({ status: 'valid' });
+      const upd = await importCsv('places', ['slug,shortDescription', `${slug},Updated by import`], '?mode=update').expect(201);
+      expect(upd.body.data).toMatchObject({ updated: 1, failed: 0 });
+      let place = await request(app.getHttpServer()).get(`/api/v1/admin/places/${secondPlaceId}`).set(admin()).expect(200);
+      expect(place.body.data.shortDescription).toBe('Updated by import');
+      expect(place.body.data.contactInfo.phone).toBe('+1 (415) 555-0100'); // empty cells leave fields alone
+
+      const hours = await importCsv('hours', [
+        'placeSlug,day,date,closed,open,close,note,timezone,hoursNote',
+        `${slug},wed,,,10:00,14:00,,Asia/Kolkata,Imported hours`,
+        `${slug},WED,,,17:00,22:00,,,`,
+        `${slug},SUN,,true,,,,,`,
+        `${slug},,2027-08-15,true,,,Independence Day,,`,
+        `${slug},XYZ,,,10:00,11:00,,,`,
+        'no-such-place,MON,,,10:00,11:00,,,',
+      ]).expect(201);
+      // One bad row fails the whole place, so its hours are left as they were.
+      expect(hours.body.data.updated).toBe(0);
+      expect(hours.body.data.failed).toBeGreaterThan(0);
+      expect(JSON.stringify(hours.body.data.rows)).toContain('no-such-place');
+
+      const hoursOk = await importCsv('hours', [
+        'placeSlug,day,date,closed,open,close,note,timezone,hoursNote',
+        `${slug},wed,,,10:00,14:00,,Asia/Kolkata,Imported hours`,
+        `${slug},WED,,,17:00,22:00,,,`,
+        `${slug},SUN,,true,,,,,`,
+        `${slug},,2027-08-15,true,,,Independence Day,,`,
+      ]).expect(201);
+      expect(hoursOk.body.data).toMatchObject({ updated: 4, failed: 0 });
+
+      const prices = await importCsv('prices', [
+        'placeSlug,isFree,label,amount,currency,feeNote',
+        `${slug},false,Adult,250,,Cash only`,
+        `${slug},,Child,100,INR,`,
+      ]).expect(201);
+      expect(prices.body.data).toMatchObject({ failed: 0 });
+
+      place = await request(app.getHttpServer()).get(`/api/v1/admin/places/${secondPlaceId}`).set(admin()).expect(200);
+      const oh = place.body.data.openingHours;
+      expect(oh.weekly).toEqual([
+        { day: 'WED', periods: [{ open: '10:00', close: '14:00' }, { open: '17:00', close: '22:00' }] },
+        expect.objectContaining({ day: 'SUN', closed: true }),
+      ]);
+      expect(oh.specialDays).toEqual([expect.objectContaining({ date: '2027-08-15', closed: true, note: 'Independence Day' })]);
+      expect(oh).toMatchObject({ timezone: 'Asia/Kolkata', note: 'Imported hours' });
+      expect(place.body.data.entryFee).toMatchObject({ isFree: false, note: 'Cash only' });
+      expect(place.body.data.entryFee.prices).toEqual([
+        expect.objectContaining({ label: 'Adult', amount: 250 }),
+        expect.objectContaining({ label: 'Child', amount: 100, currency: 'INR' }),
+      ]);
+      expect(place.body.data.entryFee.prices[0].currency).toMatch(/^[A-Z]{3}$/);
+
+      const history = await request(app.getHttpServer())
+        .get(`/api/v1/admin/places/${secondPlaceId}/history`)
+        .set(admin())
+        .expect(200);
+      expect(JSON.stringify(history.body.data)).toContain('openingHours');
+    });
+  });
+
   describe('5. AI Planner, Travel Integrations & Account Lifecycle', () => {
     it('AI Planner: generate (202), poll job, modify, and save', async () => {
       const genRes = await request(app.getHttpServer())
