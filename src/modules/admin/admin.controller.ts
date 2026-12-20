@@ -124,6 +124,9 @@ import {
 } from '../places/dto/places.dto';
 import { PlacesService } from '../places/places.service';
 import { AuditService } from './audit.service';
+import { AdminExportService, EXPORT_ENTITIES, ExportEntity } from './admin-export.service';
+import { qualityFilter, QUALITY_SECTIONS, QualitySection } from '../places/place-quality';
+import { Transform } from 'class-transformer';
 import { memoryStorage } from 'multer';
 import {
   AdminImportService,
@@ -317,6 +320,44 @@ export class AdminListPlacesQueryDto extends ListPlacesQueryDto {
   @IsOptional()
   @IsEnum(PlacePublishState)
   publishState?: PlacePublishState;
+
+  @ApiPropertyOptional({
+    description: `Places missing ALL of these sections (comma list): ${QUALITY_SECTIONS.join(', ')}`,
+    example: 'hours,price',
+  })
+  @IsOptional()
+  @Transform(({ value }) =>
+    value === undefined || value === ''
+      ? undefined
+      : (Array.isArray(value) ? value : String(value).split(','))
+          .map((v: any) => String(v).trim().toLowerCase())
+          .filter(Boolean),
+  )
+  @IsArray()
+  @IsIn(QUALITY_SECTIONS as unknown as string[], { each: true })
+  missing?: QualitySection[];
+
+  @ApiPropertyOptional({ description: 'true = never verified, or last verified more than 6 months ago' })
+  @IsOptional()
+  @Transform(({ value }) => value === 'true' || value === true)
+  @IsBoolean()
+  unverified?: boolean;
+}
+
+export class AdminExportQueryDto extends AdminListPlacesQueryDto {
+  @ApiPropertyOptional({ enum: ['xlsx', 'csv'], default: 'xlsx' })
+  @IsOptional()
+  @IsIn(['xlsx', 'csv'])
+  format?: 'xlsx' | 'csv';
+}
+
+export class AdminIdsDto {
+  @ApiProperty({ type: [String] })
+  @IsArray()
+  @ArrayNotEmpty()
+  @ArrayMaxSize(5000)
+  @IsString({ each: true })
+  ids: string[];
 }
 
 export class PlaceWorkflowNoteDto {
@@ -420,6 +461,7 @@ export class AdminController {
     private readonly placesService: PlacesService,
     private readonly importService: AdminImportService,
     private readonly auditService: AuditService,
+    private readonly exportService: AdminExportService,
   ) {}
 
   private async logAdminAction(
@@ -705,14 +747,88 @@ export class AdminController {
   @ResponseMessage('Admin places retrieved successfully')
   @ApiOperation({ summary: 'List all places including inactive and unpublished (Admin, Editor)' })
   listPlaces(@Query() query: AdminListPlacesQueryDto) {
-    const { publishState, ...rest } = query;
-    const adminFilter =
-      publishState === PlacePublishState.PUBLISHED
-        ? { publishState: { $nin: [PlacePublishState.DRAFT, PlacePublishState.IN_REVIEW] } }
-        : publishState
-          ? { publishState }
-          : undefined;
-    return this.placesService.list(rest as ListPlacesQueryDto, true, { adminFilter });
+    const { rest, extra } = this.splitAdminPlaceQuery(query);
+    return this.placesService.list(rest, true, { adminFilter: extra || undefined });
+  }
+
+  /** Separates admin-only filters (state, data quality) from the shared place filters. */
+  private splitAdminPlaceQuery(query: AdminListPlacesQueryDto) {
+    const { publishState, missing, unverified, ...rest } = query as AdminListPlacesQueryDto & { format?: string };
+    delete (rest as any).format;
+    const and: Record<string, any>[] = [];
+    if (publishState === PlacePublishState.PUBLISHED) {
+      and.push({ publishState: { $nin: [PlacePublishState.DRAFT, PlacePublishState.IN_REVIEW] } });
+    } else if (publishState) {
+      and.push({ publishState });
+    }
+    const quality = qualityFilter(missing || [], !!unverified);
+    if (quality) and.push(quality);
+    return { rest: rest as ListPlacesQueryDto, extra: and.length ? { $and: and } : null };
+  }
+
+  @Get('places/quality')
+  @Roles(UserRole.ADMIN, UserRole.EDITOR)
+  @ResponseMessage('Place data quality retrieved')
+  @ApiOperation({
+    summary:
+      'Data quality summary: how many places miss each section, are not verified in 6 months, and the average completeness. Accepts the admin list filters (Admin, Editor)',
+  })
+  placeQuality(@Query() query: AdminListPlacesQueryDto) {
+    const { rest, extra } = this.splitAdminPlaceQuery({ ...query, missing: undefined, unverified: undefined });
+    return this.placesService.qualitySummary(this.placesService.adminFilter(rest, extra));
+  }
+
+  @Post('places/bulk-verify')
+  @Roles(UserRole.ADMIN, UserRole.EDITOR)
+  @ResponseMessage('Places marked as verified')
+  @ApiOperation({ summary: 'Mark many places as verified today (Admin, Editor)' })
+  async bulkVerifyPlaces(@CurrentUser('id') actorId: string, @Body() dto: AdminIdsDto) {
+    const res = await this.placesService.bulkVerify(dto.ids, actorId);
+    if (res.verified) {
+      await this.logAdminAction(actorId, 'PLACES_BULK_VERIFIED', 'PLACE', 'selected', { ...res, ids: dto.ids });
+    }
+    return res;
+  }
+
+  @Post('places/:id/verify')
+  @Roles(UserRole.ADMIN, UserRole.EDITOR)
+  @ResponseMessage('Place marked as verified')
+  @ApiOperation({ summary: '"Mark as verified": sets lastVerifiedAt to now (Admin, Editor)' })
+  async verifyPlace(@CurrentUser('id') actorId: string, @Param('id') id: string) {
+    const before = await this.placeModel.findById(id).select('lastVerifiedAt').lean().exec();
+    const place = await this.placesService.verify(id, actorId);
+    await this.logAdminAction(actorId, 'PLACE_VERIFIED', 'PLACE', id, null, {
+      targetLabel: place.name,
+      changes: [{ field: 'lastVerifiedAt', from: (before as any)?.lastVerifiedAt ?? null, to: place.lastVerifiedAt }],
+    });
+    return place;
+  }
+
+  @Get('export/:entity')
+  @ApiOperation({
+    summary:
+      'Export places, opening hours or prices as .xlsx or .csv in the import format. Accepts the admin list filters (Admin only)',
+  })
+  async exportPlaces(
+    @CurrentUser('id') actorId: string,
+    @Param('entity') entity: string,
+    @Query() query: AdminExportQueryDto,
+    @Res() res: any,
+  ) {
+    if (!EXPORT_ENTITIES.includes(entity as ExportEntity)) {
+      throw new NotFoundException(`Unknown export. Use one of: ${EXPORT_ENTITIES.join(', ')}`);
+    }
+    const { rest, extra } = this.splitAdminPlaceQuery(query);
+    const places = await this.placesService.findForExport(this.placesService.adminFilter(rest, extra));
+    const file = await this.exportService.build(entity as ExportEntity, places, query.format || 'xlsx');
+    await this.logAdminAction(actorId, `${entity.toUpperCase()}_EXPORTED`, 'IMPORT', entity, {
+      places: places.length,
+      rows: file.rows,
+      format: query.format || 'xlsx',
+    });
+    res.setHeader('Content-Type', file.contentType);
+    res.setHeader('Content-Disposition', `attachment; filename="${file.filename}"`);
+    res.send(file.buffer);
   }
 
   @Get('places/:id')
@@ -1212,9 +1328,55 @@ export class AdminController {
     @CurrentUser('id') adminId: string,
     @UploadedFile() file: Express.Multer.File,
     @Query('dryRun') dryRun?: string,
+    @Query('mode') mode?: string,
   ) {
     const rows = await this.importService.parseFile(file);
-    const result = await this.importService.importPlaces(rows, dryRun === 'true', adminId);
+    const result = await this.importService.importPlaces(
+      rows,
+      dryRun === 'true',
+      adminId,
+      mode === 'update' ? 'update' : 'skip',
+    );
+    await this.logImport(adminId, result, file);
+    return result;
+  }
+
+  @Post('import/hours')
+  @ResponseMessage('Opening hours import processed')
+  @ApiOperation({
+    summary:
+      'Replace opening hours of the places in a CSV or Excel file (one row per period, matched by placeSlug). dryRun=true validates only (Admin only)',
+  })
+  @ApiConsumes('multipart/form-data')
+  @ApiBody(IMPORT_BODY_SCHEMA)
+  @UseInterceptors(IMPORT_FILE_INTERCEPTOR)
+  async importHours(
+    @CurrentUser('id') adminId: string,
+    @UploadedFile() file: Express.Multer.File,
+    @Query('dryRun') dryRun?: string,
+  ) {
+    const rows = await this.importService.parseFile(file);
+    const result = await this.importService.importHours(rows, dryRun === 'true', adminId);
+    await this.logImport(adminId, result, file);
+    return result;
+  }
+
+  @Post('import/prices')
+  @ResponseMessage('Prices import processed')
+  @ApiOperation({
+    summary:
+      'Replace entry fees of the places in a CSV or Excel file (one row per price, matched by placeSlug). dryRun=true validates only (Admin only)',
+  })
+  @ApiConsumes('multipart/form-data')
+  @ApiBody(IMPORT_BODY_SCHEMA)
+  @UseInterceptors(IMPORT_FILE_INTERCEPTOR)
+  async importPrices(
+    @CurrentUser('id') adminId: string,
+    @UploadedFile() file: Express.Multer.File,
+    @Query('dryRun') dryRun?: string,
+  ) {
+    const rows = await this.importService.parseFile(file);
+    const result = await this.importService.importPrices(rows, dryRun === 'true', adminId);
     await this.logImport(adminId, result, file);
     return result;
   }
@@ -1275,11 +1437,11 @@ export class AdminController {
 
   private async logImport(
     adminId: string,
-    result: { entity: string; dryRun: boolean; created: number; skipped: number; failed: number; totalRows: number },
+    result: { entity: string; dryRun: boolean; created: number; updated?: number; skipped: number; failed: number; totalRows: number },
     file: Express.Multer.File,
     tripId?: string,
   ) {
-    if (result.dryRun || result.created === 0) return;
+    if (result.dryRun || (result.created === 0 && !result.updated)) return;
     await this.logAdminAction(
       adminId,
       `${result.entity.toUpperCase()}_IMPORTED`,
@@ -1289,6 +1451,7 @@ export class AdminController {
         fileName: file?.originalname,
         totalRows: result.totalRows,
         created: result.created,
+        updated: result.updated || 0,
         skipped: result.skipped,
         failed: result.failed,
       },

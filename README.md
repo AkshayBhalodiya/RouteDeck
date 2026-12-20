@@ -87,6 +87,74 @@ admin console's Users tab or with `PATCH /api/v1/admin/users/:id/role`.
 state changes, the changed fields as `changes: [{ field, from, to }]`. `GET /api/v1/admin/audit-logs` accepts
 `targetType`, `targetId`, `actorId`, `action` and `q` (searches email, action and target name).
 
+## Master data: categories, tags and facilities
+
+Place categories, tags and facilities are managed in the admin console's **Master Data** tab (Admin only). Each value
+has a `value` code (UPPER_SNAKE_CASE, stored on places, can't change), a `label`, an optional `icon` (an emoji or an
+icon name the app maps to its own icon set), `active` and `sortOrder`. The built-in values are created on first start;
+admin edits are never overwritten.
+
+- `GET /api/v1/meta/place-enums` returns the **active** values in sort order as `{ value, label, icon? }`.
+  The response is cached for up to an hour, so changes can take that long to reach the app.
+- New places, edits and imports must use active values (400 with the allowed list otherwise). A place that already has a
+  value that was turned off can keep it.
+- A value used by any place can't be deleted (409); turn it off instead.
+
+| Endpoint | Who |
+| --- | --- |
+| `GET /api/v1/admin/master-data?kind=CATEGORY\|TAG\|FACILITY&withUsage=true` | Admin, Editor |
+| `POST /api/v1/admin/master-data` `{ kind, label, value?, icon?, active?, sortOrder? }` | Admin |
+| `PUT /api/v1/admin/master-data/:id` `{ label?, icon?, active?, sortOrder? }` | Admin |
+| `DELETE /api/v1/admin/master-data/:id` | Admin |
+
+## Place editor and photo uploads
+
+The admin console edits a place in one dialog with ten tabs: Basic, Location (map pin picker; coordinates come from the
+pin and can't be typed), Media, Opening hours, Entry fee, Visit info, Tags & facilities, Tips & rules, Contact & links,
+and a Preview of the app page. It checks each tab before saving and shows server errors on the tab they belong to.
+The map uses Leaflet and OpenStreetMap tiles; the address search and "fill address from pin" use OpenStreetMap
+Nominatim from the browser.
+
+**Photo uploads.** `POST /api/v1/admin/media` (Admin, Editor; multipart `file`) accepts JPEG, PNG or WebP up to 4 MB and
+at least 600x400 px. The type and size are read from the file's bytes, not its name. It returns
+`{ id, url, width, height }`. Images are stored in MongoDB (`media_files`) and served publicly by
+`GET /api/v1/media/:id.ext` with a one-year immutable cache header. Photos removed from a place are not deleted from
+`media_files`.
+
+**Stricter place fields.**
+- Every `media` item needs a `credit` (photographer and/or licence).
+- `contactInfo.phone` must be in international format: `+`, country code, 8-15 digits in total.
+- `contactInfo.website`, `website` and `bookingUrl` must be full `https://` links.
+
+## Data quality, verification and bulk export
+
+**Completeness score.** Admin place responses include `completeness: { score, total, missing }`, counted over nine
+sections: description (short and long), address, photos, opening hours, entry fee, visit info, tags or facilities,
+tips or rules, contact or links. The Places screen shows it as "7/9" with the missing sections in a tooltip.
+
+**Quality filters.** `GET /api/v1/admin/places` (and the export) accept `missing=hours,price,...` (places missing all
+listed sections) and `unverified=true` (never verified, or last verified more than 6 months ago).
+`GET /api/v1/admin/places/quality` returns the counts for each filter, using the same search, destination and state
+filters as the list. Both use the same rules, so a count always matches the filtered list.
+
+**Mark as verified.** `POST /api/v1/admin/places/:id/verify` and `POST /api/v1/admin/places/bulk-verify { ids }`
+(Admin, Editor) set `lastVerifiedAt` to now, record who did it, and write an audit entry. Admin responses include
+`verificationStale`. None of these fields reach the public API.
+
+**Export (Admin).** `GET /api/v1/admin/export/places|hours|prices?format=xlsx|csv` plus any list filter. The files use the
+import columns, so they can be edited and imported back. Places exports add read-only columns (`id`, `lastVerifiedAt`,
+`completeness`, `missingSections`, `updatedAt`), which the import ignores. Up to 20,000 places per export.
+
+**Import (Admin).**
+- `POST /api/v1/admin/import/places?mode=update` updates places whose slug already exists, using only the filled cells.
+  Without `mode=update`, existing slugs are still skipped.
+- `POST /api/v1/admin/import/hours`: one row per period (`placeSlug, day, open, close`), a closed day (`closed=true`) or
+  a holiday closure (`date`). Replaces all opening hours of each place in the file.
+- `POST /api/v1/admin/import/prices`: one row per price (`placeSlug, isFree, label, amount, currency, feeNote`). The
+  currency defaults to the destination's. Replaces the entry fee of each place in the file.
+- If any row of a place has an error, that place is left unchanged. Imports go through the same validation and audit
+  trail as the editor. `?dryRun=true` validates without saving.
+
 ## Place details
 
 `GET /api/v1/places/:id` returns the place plus these optional sections. **A section that has no data is left out of the
@@ -111,8 +179,8 @@ Times are `HH:mm` in the place's `openingHours.timezone` (the destination's time
 is earlier than `open` runs past midnight. The app works out "open now" itself. Places deleted in the admin
 (`INACTIVE`) return 404.
 
-`GET /api/v1/meta/place-enums` (public, cacheable for an hour) returns `[{ value, label }]` lists for `categories`, `tags`,
-`facilities`, `timeOfDay`, `days`, `statuses`, `reportTypes`, `itineraryItemTypes` and `months`.
+`GET /api/v1/meta/place-enums` (public, cacheable for an hour) returns `[{ value, label }]` lists (categories, tags and
+facilities also carry `icon` when one is set) for `categories`, `tags`, `facilities`, `timeOfDay`, `days`, `statuses`, `reportTypes`, `itineraryItemTypes` and `months`.
 
 ### Place lists
 

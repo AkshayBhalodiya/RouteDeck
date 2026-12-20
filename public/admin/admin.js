@@ -5,7 +5,6 @@ let placesCache = [];
 let usersCache = [];
 let tripsCache = [];
 let currentManagedTripId = '';
-let placeImages = [];
 let currentUser = null;
 const isAdmin = () => currentUser?.role === 'ADMIN';
 const STAFF_ROLES = ['ADMIN', 'EDITOR'];
@@ -81,6 +80,7 @@ const TAB_TITLES = {
   notifications: 'Notifications & Broadcast',
   ai: 'AI Jobs & Live Integrations',
   audit: 'Audit Logs',
+  masterdata: 'Master Data',
 };
 
 function applyTheme(theme) {
@@ -112,6 +112,7 @@ function switchTab(tabName) {
   if (tabName === 'notifications') loadNotifications();
   if (tabName === 'ai') loadAiJobs();
   if (tabName === 'audit') loadAuditLogs();
+  if (tabName === 'masterdata') loadMasterData();
 }
 
 async function initSession() {
@@ -258,8 +259,11 @@ function renderPlaces() {
         <td>${p.rating ?? '-'}</td>
         <td><span class="badge ${p.status === 'ACTIVE' ? 'badge-success' : 'badge-warning'}">${escapeHtml(p.status)}</span></td>
         <td>${publishStateBadge(p.publishState)}${p.reviewNote ? `<small class="workflow-note" title="Note from the reviewer">${escapeHtml(p.reviewNote)}</small>` : ''}</td>
+        <td>${completenessCell(p.completeness)}</td>
+        <td>${verifiedCell(p)}</td>
         <td class="actions-cell">
           <button class="btn btn-secondary btn-sm" data-edit-place="${escapeHtml(p.id)}">Edit</button>
+          <button class="btn btn-secondary btn-sm" data-place-verify="${escapeHtml(p.id)}" title="Checked today: set the last verified date">Verify</button>
           ${placeWorkflowButtons(p)}
           <button class="btn btn-secondary btn-sm" data-place-history="${escapeHtml(p.id)}">History</button>
           ${isAdmin() ? `<button class="btn btn-danger btn-sm" data-del-place="${escapeHtml(p.id)}">Delete</button>` : ''}
@@ -267,7 +271,7 @@ function renderPlaces() {
       </tr>`,
         )
         .join('')
-    : '<tr><td colspan="8" class="empty-state">No places found.</td></tr>';
+    : '<tr><td colspan="10" class="empty-state">No places found.</td></tr>';
   renderPager('places-pager', placesMeta, (page) => {
     placesQuery.page = page;
     loadPlaces();
@@ -291,18 +295,219 @@ function renderPager(elId, meta, onPage) {
   el.querySelector('[data-pager-next]').onclick = () => onPage(meta.page + 1);
 }
 
-function placesQueryString() {
-  const params = new URLSearchParams({ page: placesQuery.page, limit: placesQuery.limit });
+/** Filters shared by the list, the quality summary and the export. */
+function placesFilterParams({ quality = true } = {}) {
+  const params = new URLSearchParams();
   const q = ($('filter-places')?.value || '').trim();
   const state = $('filter-places-state')?.value || '';
   if (q) params.set('q', q);
   if (state) params.set('publishState', state);
+  if (quality) {
+    if (placesQualityFilter.missing.size) params.set('missing', [...placesQualityFilter.missing].join(','));
+    if (placesQualityFilter.unverified) params.set('unverified', 'true');
+  }
+  return params;
+}
+
+function placesQueryString() {
+  const params = placesFilterParams();
+  params.set('page', placesQuery.page);
+  params.set('limit', placesQuery.limit);
   return params.toString();
 }
 
+// ==================== PLACES: DATA QUALITY (C2) ====================
+const QUALITY_LABELS = {
+  description: 'Description',
+  address: 'Address',
+  photos: 'Photos',
+  hours: 'Opening hours',
+  price: 'Entry fee',
+  visit: 'Visit info',
+  tags: 'Tags / facilities',
+  tips: 'Tips / rules',
+  contact: 'Contact / links',
+};
+/** Chips shown in the quality bar, in this order. Each one filters by "missing". */
+const QUALITY_CHIPS = [
+  ['hours', 'Missing hours'],
+  ['price', 'Missing price'],
+  ['photos', 'No photos'],
+  ['description', 'Missing description'],
+  ['address', 'Missing address'],
+  ['visit', 'Missing visit info'],
+  ['tags', 'No tags'],
+  ['tips', 'No tips'],
+  ['contact', 'No contact'],
+];
+const placesQualityFilter = { missing: new Set(), unverified: false };
+let placesQuality = null;
+
+function completenessCell(c) {
+  if (!c) return '-';
+  const pct = c.score / c.total;
+  const cls = pct >= 0.8 ? 'good' : pct >= 0.5 ? 'mid' : 'low';
+  const tip = c.missing.length ? `Missing: ${c.missing.map((m) => QUALITY_LABELS[m] || m).join(', ')}` : 'All sections filled';
+  return `<span class="completeness completeness-${cls}" title="${escapeHtml(tip)}">
+    <span class="completeness-bar"><span style="width:${Math.round(pct * 100)}%"></span></span>${c.score}/${c.total}</span>`;
+}
+
+function verifiedCell(p) {
+  if (!p.lastVerifiedAt) return '<span class="verified-stale" title="Never verified">Never</span>';
+  const d = new Date(p.lastVerifiedAt);
+  const text = d.toLocaleDateString(undefined, { day: 'numeric', month: 'short', year: 'numeric' });
+  return p.verificationStale
+    ? `<span class="verified-stale" title="Not verified in the last 6 months">${escapeHtml(text)}</span>`
+    : `<span class="verified-ok" title="Last verified">${escapeHtml(text)}</span>`;
+}
+
+function renderPlaceQuality() {
+  const el = $('places-quality');
+  if (!el) return;
+  const qd = placesQuality;
+  if (!qd) {
+    el.innerHTML = '';
+    return;
+  }
+  const chip = (attrs, label, count, active) =>
+    `<button type="button" class="quality-chip ${active ? 'active' : ''}" ${attrs} aria-pressed="${active}">
+      ${escapeHtml(label)} <span class="quality-count">${count}</span></button>`;
+  const anyActive = placesQualityFilter.missing.size > 0 || placesQualityFilter.unverified;
+  el.innerHTML = `
+    <span class="quality-summary" title="Average completeness of the places in the current search">
+      <strong>${qd.averageScore}/${qd.sections}</strong> average · ${qd.complete} of ${qd.total} complete</span>
+    ${QUALITY_CHIPS.map(([key, label]) =>
+      chip(`data-quality-missing="${key}"`, label, qd.missing[key] ?? 0, placesQualityFilter.missing.has(key)),
+    ).join('')}
+    ${chip('data-quality-unverified', 'Not verified in 6 months', qd.unverified, placesQualityFilter.unverified)}
+    ${anyActive ? '<button type="button" class="btn btn-secondary btn-sm" data-quality-clear>Clear filters</button>' : ''}`;
+}
+
+let placeQualitySeq = 0;
+async function loadPlaceQuality() {
+  const seq = ++placeQualitySeq;
+  try {
+    const res = await api(`/admin/places/quality?${placesFilterParams({ quality: false })}`);
+    if (seq !== placeQualitySeq) return;
+    placesQuality = res.data;
+    renderPlaceQuality();
+  } catch (err) {
+    showToast(err.message, true);
+  }
+}
+
+$('places-quality').addEventListener('click', (e) => {
+  const missing = e.target.closest('[data-quality-missing]');
+  const unverified = e.target.closest('[data-quality-unverified]');
+  const clear = e.target.closest('[data-quality-clear]');
+  if (!missing && !unverified && !clear) return;
+  if (missing) {
+    const key = missing.dataset.qualityMissing;
+    if (placesQualityFilter.missing.has(key)) placesQualityFilter.missing.delete(key);
+    else placesQualityFilter.missing.add(key);
+  }
+  if (unverified) placesQualityFilter.unverified = !placesQualityFilter.unverified;
+  if (clear) {
+    placesQualityFilter.missing.clear();
+    placesQualityFilter.unverified = false;
+  }
+  renderPlaceQuality();
+  placesQuery.page = 1;
+  loadPlaces({ quality: false });
+});
+
+async function verifyPlaces(ids) {
+  if (!ids.length) return null;
+  if (ids.length === 1) {
+    const res = await api(`/admin/places/${ids[0]}/verify`, { method: 'POST', body: '{}' });
+    showToast('Marked as verified today');
+    return res.data;
+  }
+  const res = await api('/admin/places/bulk-verify', { method: 'POST', body: JSON.stringify({ ids }) });
+  showToast(`${res.data.verified} place(s) marked as verified today`);
+  return res.data;
+}
+
+async function verifySelectedPlaces() {
+  const ids = [...selectedPlaceIds];
+  if (!ids.length || !confirm(`Mark ${ids.length} selected place(s) as verified today? Only do this if their details were checked.`)) return;
+  try {
+    await verifyPlaces(ids);
+    selectedPlaceIds.clear();
+    loadPlaces();
+  } catch (err) {
+    showToast(err.message, true);
+  }
+}
+
+// ==================== PLACES: EXPORT (C2) ====================
+function openExportModal() {
+  const parts = [];
+  const q = ($('filter-places')?.value || '').trim();
+  const state = $('filter-places-state')?.value || '';
+  if (q) parts.push(`matching "${q}"`);
+  if (state) parts.push(`in state ${PUBLISH_STATE_BADGE[state]?.[1] || state}`);
+  placesQualityFilter.missing.forEach((m) => parts.push(`missing ${(QUALITY_LABELS[m] || m).toLowerCase()}`));
+  if (placesQualityFilter.unverified) parts.push('not verified in 6 months');
+  const total = placesMeta?.total ?? '?';
+  $('export-scope').textContent = parts.length
+    ? `Exports the ${total} place(s) in the current list: ${parts.join(', ')}.`
+    : `Exports all ${total} place(s). Use the search and filters first to export fewer.`;
+  $('export-modal').classList.remove('hidden');
+}
+
+async function downloadFile(path, fallbackName) {
+  const headers = {};
+  if (accessToken) headers.Authorization = `Bearer ${accessToken}`;
+  const res = await fetch(`${API_BASE}${path}`, { headers });
+  if (!res.ok) {
+    let msg = `Download failed (${res.status})`;
+    try {
+      const json = await res.json();
+      msg = json?.error?.details?.[0]?.message || json?.message || msg;
+    } catch (_) {
+      /* not JSON */
+    }
+    throw new Error(msg);
+  }
+  const name = /filename="([^"]+)"/.exec(res.headers.get('Content-Disposition') || '')?.[1] || fallbackName;
+  const blob = await res.blob();
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = name;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+
+$('places-export-btn').addEventListener('click', openExportModal);
+$('close-export-modal').addEventListener('click', () => $('export-modal').classList.add('hidden'));
+$('export-form').addEventListener('submit', async (e) => {
+  e.preventDefault();
+  const entity = $('export-entity').value;
+  const format = $('export-format').value;
+  const params = placesFilterParams();
+  params.set('format', format);
+  const btn = $('export-submit');
+  btn.disabled = true;
+  btn.textContent = 'Preparing…';
+  try {
+    await downloadFile(`/admin/export/${entity}?${params}`, `routedeck-${entity}.${format}`);
+    $('export-modal').classList.add('hidden');
+  } catch (err) {
+    showToast(err.message, true);
+  } finally {
+    btn.disabled = false;
+    btn.textContent = 'Download';
+  }
+});
+
 let placesLoadSeq = 0;
-async function loadPlaces() {
+async function loadPlaces({ quality = true } = {}) {
   const seq = ++placesLoadSeq;
+  if (quality) loadPlaceQuality();
   try {
     if (destinationsCache.length === 0) {
       const destRes = await api('/admin/destinations?limit=100');
@@ -685,74 +890,6 @@ function openDestinationModal(dest = null) {
   $('destination-modal').classList.remove('hidden');
 }
 
-async function openPlaceModal(place = null) {
-  if (destinationsCache.length === 0) {
-    const res = await api('/admin/destinations?limit=100');
-    destinationsCache = res.data;
-  }
-  $('place-dest').innerHTML = destinationsCache
-    .map((d) => `<option value="${escapeHtml(d.id)}">${escapeHtml(d.name)} (${escapeHtml(d.countryCode)})</option>`)
-    .join('');
-
-  $('place-modal-title').textContent = place ? 'Edit Place' : 'Add Place';
-  $('place-id').value = place?.id || '';
-  if (place?.destinationId) $('place-dest').value = place.destinationId;
-  $('place-name').value = place?.name || '';
-  $('place-slug').value = place?.slug || '';
-  $('place-category').value = place?.category || 'TOURIST_ATTRACTION';
-  $('place-rating').value = place?.rating ?? 4.5;
-  $('place-lat').value = place?.latitude ?? '';
-  $('place-lon').value = place?.longitude ?? '';
-  $('place-desc').value = place?.description || '';
-  placeImages = Array.isArray(place?.images) ? [...place.images] : [];
-  $('place-image-url').value = '';
-  renderPlaceImages();
-  $('place-modal').classList.remove('hidden');
-}
-
-function renderPlaceImages() {
-  $('place-images-count').textContent = placeImages.length ? `(${placeImages.length})` : '';
-  $('place-images-list').innerHTML = placeImages.length
-    ? placeImages
-        .map(
-          (url, i) => `
-      <div class="image-tile${i === 0 ? ' is-cover' : ''}">
-        <img src="${escapeHtml(url)}" alt="" loading="lazy" onerror="this.parentElement.classList.add('broken')" />
-        <span class="image-broken-label">Can't load</span>
-        ${i === 0 ? '<span class="image-cover-badge">Cover</span>' : ''}
-        <div class="image-tile-actions">
-          ${i > 0 ? `<button type="button" title="Make cover" data-img-cover="${i}">★</button>` : ''}
-          ${i > 0 ? `<button type="button" title="Move left" data-img-left="${i}">‹</button>` : ''}
-          ${i < placeImages.length - 1 ? `<button type="button" title="Move right" data-img-right="${i}">›</button>` : ''}
-          <button type="button" title="Remove" data-img-remove="${i}">✕</button>
-        </div>
-      </div>`,
-        )
-        .join('')
-    : '<div class="image-list-empty">No images yet</div>';
-}
-
-function addPlaceImagesFromInput() {
-  const parts = $('place-image-url').value.split(/[\s,]+/).map((s) => s.trim()).filter(Boolean);
-  if (!parts.length) return;
-  const invalid = [];
-  let added = 0;
-  for (const url of parts) {
-    if (!/^https?:\/\/\S+$/i.test(url)) {
-      invalid.push(url);
-      continue;
-    }
-    if (!placeImages.includes(url)) {
-      placeImages.push(url);
-      added++;
-    }
-  }
-  $('place-image-url').value = invalid.join('\n');
-  renderPlaceImages();
-  if (invalid.length) showToast('Image URLs must start with http:// or https://', true);
-  else if (!added) showToast('That image is already added', true);
-}
-
 async function openTripModal(trip = null) {
   if (destinationsCache.length === 0) {
     const res = await api('/admin/destinations?limit=100');
@@ -850,6 +987,7 @@ $('filter-audit-type').addEventListener('change', () => {
 $('close-place-history-modal').addEventListener('click', () => $('place-history-modal').classList.add('hidden'));
 $('places-publish-selected-btn').addEventListener('click', () => bulkPublishSelected('publish'));
 $('places-unpublish-selected-btn').addEventListener('click', () => bulkPublishSelected('unpublish'));
+$('places-verify-selected-btn').addEventListener('click', verifySelectedPlaces);
 $('users-body').addEventListener('change', async (e) => {
   const id = e.target.dataset?.userRole;
   if (!id) return;
@@ -867,9 +1005,6 @@ $('filter-trips').addEventListener('input', renderTrips);
 
 $('dest-name').addEventListener('input', () => {
   if (!$('dest-id').value) $('dest-slug').value = slugify($('dest-name').value);
-});
-$('place-name').addEventListener('input', () => {
-  if (!$('place-id').value) $('place-slug').value = slugify($('place-name').value);
 });
 
 $('refresh-dashboard-btn').addEventListener('click', loadDashboard);
@@ -909,59 +1044,6 @@ $('destination-form').addEventListener('submit', async (e) => {
 });
 
 $('add-place-btn').addEventListener('click', () => openPlaceModal());
-$('close-place-modal').addEventListener('click', () => $('place-modal').classList.add('hidden'));
-
-$('place-form').addEventListener('submit', async (e) => {
-  e.preventDefault();
-  const id = $('place-id').value;
-  const payload = {
-    destinationId: $('place-dest').value,
-    name: $('place-name').value.trim(),
-    slug: $('place-slug').value.trim().toLowerCase(),
-    category: $('place-category').value,
-    rating: parseFloat($('place-rating').value),
-    latitude: parseFloat($('place-lat').value),
-    longitude: parseFloat($('place-lon').value),
-    description: $('place-desc').value.trim(),
-    images: placeImages,
-  };
-  if ($('place-image-url').value.trim()) {
-    showToast('Click "Add" to add the pasted image URL, or clear the field', true);
-    return;
-  }
-  try {
-    if (id) {
-      await api(`/admin/places/${id}`, { method: 'PUT', body: JSON.stringify(payload) });
-      showToast('Place updated');
-    } else {
-      await api('/admin/places', { method: 'POST', body: JSON.stringify(payload) });
-      showToast('Place created as a draft. Submit or publish it from the list');
-    }
-    $('place-modal').classList.add('hidden');
-    loadPlaces();
-  } catch (err) {
-    showToast(err.message);
-  }
-});
-
-$('place-image-add').addEventListener('click', addPlaceImagesFromInput);
-$('place-image-url').addEventListener('keydown', (e) => {
-  if (e.key === 'Enter') {
-    e.preventDefault();
-    addPlaceImagesFromInput();
-  }
-});
-$('place-images-list').addEventListener('click', (e) => {
-  const btn = e.target.closest('button');
-  if (!btn) return;
-  const ds = btn.dataset;
-  const move = (from, to) => placeImages.splice(to, 0, placeImages.splice(from, 1)[0]);
-  if (ds.imgRemove !== undefined) placeImages.splice(Number(ds.imgRemove), 1);
-  if (ds.imgCover !== undefined) move(Number(ds.imgCover), 0);
-  if (ds.imgLeft !== undefined) move(Number(ds.imgLeft), Number(ds.imgLeft) - 1);
-  if (ds.imgRight !== undefined) move(Number(ds.imgRight), Number(ds.imgRight) + 1);
-  renderPlaceImages();
-});
 
 // ==================== PLACES: BULK DELETE ====================
 let visiblePlaceIds = [];
@@ -976,6 +1058,8 @@ function updatePlaceSelectionUi(rows) {
   $('places-publish-selected-btn').textContent = `Publish selected (${n})`;
   $('places-unpublish-selected-btn').classList.toggle('hidden', n === 0);
   $('places-unpublish-selected-btn').textContent = `Unpublish selected (${n})`;
+  $('places-verify-selected-btn').classList.toggle('hidden', n === 0);
+  $('places-verify-selected-btn').textContent = `Mark verified (${n})`;
   const all = $('places-select-all');
   const shownSelected = visiblePlaceIds.filter((id) => selectedPlaceIds.has(id)).length;
   all.checked = visiblePlaceIds.length > 0 && shownSelected === visiblePlaceIds.length;
@@ -1309,10 +1393,7 @@ document.addEventListener('click', async (e) => {
       showToast('Destination removed');
       loadDestinations();
     }
-    if (ds.editPlace) {
-      const place = placesCache.find((p) => p.id === ds.editPlace);
-      if (place) openPlaceModal(place);
-    }
+    if (ds.editPlace) openPlaceModal(ds.editPlace);
     if (ds.delPlace && confirm('Delete or deactivate this place?')) {
       await api(`/admin/places/${ds.delPlace}`, { method: 'DELETE' });
       showToast('Place removed');
@@ -1329,6 +1410,10 @@ document.addEventListener('click', async (e) => {
     }
     if (ds.placeFlow) await runPlaceWorkflow(ds.placeFlow, ds.placeId);
     if (ds.placeHistory) openPlaceHistory(ds.placeHistory);
+    if (ds.placeVerify) {
+      await verifyPlaces([ds.placeVerify]);
+      loadPlaces();
+    }
     if (ds.delUser && confirm('Soft-delete this user?')) {
       await api(`/admin/users/${ds.delUser}`, { method: 'DELETE' });
       showToast('User deleted');
@@ -1388,7 +1473,25 @@ const IMPORT_CONFIG = {
     title: 'Import Places & Attractions',
     desc:
       'Create many places at once. Required columns: name, destinationSlug (or destinationId), category, latitude, longitude. ' +
-      'Rows whose slug already exists are skipped.',
+      'Rows whose slug already exists are skipped, unless you tick "Update places that already exist".',
+    group: 'places',
+    canUpdate: true,
+    after: () => loadPlaces(),
+  },
+  hours: {
+    title: 'Import Opening Hours',
+    desc:
+      'One row per opening period: placeSlug, day (MON…SUN), open and close (HH:mm). Use closed=true for a closed day, ' +
+      'or a date (YYYY-MM-DD) for a holiday closure. All hours of each place in the file are replaced.',
+    group: 'places',
+    after: () => loadPlaces(),
+  },
+  prices: {
+    title: 'Import Prices',
+    desc:
+      'One row per price: placeSlug, label, amount, currency (defaults to the destination currency). Use isFree=true for a free place. ' +
+      'The entry fee of each place in the file is replaced.',
+    group: 'places',
     after: () => loadPlaces(),
   },
   trips: {
@@ -1419,6 +1522,7 @@ function openImportModal(entity, tripId = '', tripName = '') {
   importState.entity = entity;
   importState.tripId = tripId;
   importState.file = null;
+  renderImportKind();
   $('import-title').textContent = tripName ? `Import Itinerary — ${tripName}` : cfg.title;
   $('import-desc').textContent = tripId
     ? 'All rows are added to this trip, so the tripId / tripName columns can be left empty. Required: dayNumber. Add itemName to create an item on that day.'
@@ -1429,6 +1533,24 @@ function openImportModal(entity, tripId = '', tripName = '') {
   updateImportButtons();
   $('import-modal').classList.remove('hidden');
 }
+
+/** Places, hours and prices share one modal with a switch at the top. */
+function renderImportKind() {
+  const cfg = IMPORT_CONFIG[importState.entity];
+  const grouped = !!cfg.group;
+  $('import-kind').classList.toggle('hidden', !grouped);
+  document.querySelectorAll('[data-import-kind]').forEach((b) => b.classList.toggle('active', b.dataset.importKind === importState.entity));
+  $('import-update-wrap').classList.toggle('hidden', !cfg.canUpdate);
+  $('import-update').checked = false;
+}
+
+$('import-kind').addEventListener('click', (e) => {
+  const btn = e.target.closest('[data-import-kind]');
+  if (!btn || importState.busy || btn.dataset.importKind === importState.entity) return;
+  const file = importState.file;
+  openImportModal(btn.dataset.importKind);
+  if (file) setImportFile(file);
+});
 
 function updateImportButtons() {
   const disabled = !importState.file || importState.busy;
@@ -1488,6 +1610,7 @@ async function downloadImportTemplate(format) {
 
 const IMPORT_STATUS_BADGE = {
   created: ['badge-success', 'Created'],
+  updated: ['badge-success', 'Updated'],
   valid: ['badge-info', 'Valid'],
   skipped: ['badge-warning', 'Skipped'],
   error: ['badge-danger', 'Error'],
@@ -1496,7 +1619,10 @@ const IMPORT_STATUS_BADGE = {
 function renderImportResults(r) {
   const summary = r.dryRun
     ? `<span class="badge badge-info">${r.valid} ready to import</span>`
-    : `<span class="badge badge-success">${r.created} created</span>`;
+    : [
+        r.created || !r.updated ? `<span class="badge badge-success">${r.created} created</span>` : '',
+        r.updated ? `<span class="badge badge-success">${r.updated} updated</span>` : '',
+      ].join(' ');
   const rows = r.rows
     .map((row) => {
       const [cls, text] = IMPORT_STATUS_BADGE[row.status] || ['badge-secondary', row.status];
@@ -1535,13 +1661,18 @@ async function runImport(dryRun) {
     const params = new URLSearchParams();
     if (dryRun) params.set('dryRun', 'true');
     if (importState.entity === 'itineraries' && importState.tripId) params.set('tripId', importState.tripId);
+    if (IMPORT_CONFIG[importState.entity].canUpdate && $('import-update').checked) params.set('mode', 'update');
     const qs = params.toString() ? `?${params}` : '';
     const res = await apiUpload(`/admin/import/${importState.entity}${qs}`, importState.file);
     renderImportResults(res.data);
     if (!dryRun) {
       const { created, failed } = res.data;
-      showToast(`Imported ${created} record(s)${failed ? `, ${failed} failed` : ''}`, created === 0 && failed > 0);
-      if (created > 0) IMPORT_CONFIG[importState.entity].after();
+      const updated = res.data.updated || 0;
+      showToast(
+        `Imported ${created} record(s)${updated ? `, updated ${updated}` : ''}${failed ? `, ${failed} failed` : ''}`,
+        created + updated === 0 && failed > 0,
+      );
+      if (created + updated > 0) IMPORT_CONFIG[importState.entity].after();
     }
   } catch (err) {
     showToast(err.message, true);
@@ -1585,3 +1716,141 @@ $('import-form').addEventListener('submit', (e) => {
 $('import-drop').addEventListener('drop', (e) => setImportFile(e.dataTransfer.files[0]));
 
 initSession();
+
+// ==================== MASTER DATA (C4) ====================
+let masterKind = 'CATEGORY';
+let masterCache = [];
+const MASTER_KIND_LABEL = { CATEGORY: 'category', TAG: 'tag', FACILITY: 'facility' };
+
+/** Emoji are shown as-is; anything else is an icon name for the app. */
+function renderMasterIcon(icon) {
+  if (!icon) return '<span style="color:var(--muted)">-</span>';
+  return /^[\x00-\x7F]+$/.test(icon)
+    ? `<span class="master-icon-name">${escapeHtml(icon)}</span>`
+    : `<span class="master-icon">${escapeHtml(icon)}</span>`;
+}
+
+function renderMasterData() {
+  const q = ($('filter-master')?.value || '').toLowerCase();
+  const rows = masterCache.filter((m) => !q || m.label.toLowerCase().includes(q) || m.value.toLowerCase().includes(q));
+  $('master-body').innerHTML = rows.length
+    ? rows
+        .map(
+          (m) => `
+      <tr class="${m.active ? '' : 'row-inactive'}">
+        <td>${m.sortOrder}</td>
+        <td>${renderMasterIcon(m.icon)}</td>
+        <td><strong>${escapeHtml(m.label)}</strong></td>
+        <td><code>${escapeHtml(m.value)}</code></td>
+        <td>${m.usageCount ? `${m.usageCount} place${m.usageCount === 1 ? '' : 's'}` : '<span style="color:var(--muted)">none</span>'}</td>
+        <td><label class="switch" title="${m.active ? 'Turn off' : 'Turn on'}"><input type="checkbox" data-master-toggle="${escapeHtml(m.id)}" ${m.active ? 'checked' : ''} aria-label="${escapeHtml(m.label)} active" /><span></span></label></td>
+        <td class="actions-cell">
+          <button class="btn btn-secondary btn-sm" data-master-edit="${escapeHtml(m.id)}">Edit</button>
+          <button class="btn btn-danger btn-sm" data-master-del="${escapeHtml(m.id)}" ${m.usageCount ? 'disabled title="In use: turn it off instead"' : ''}>Delete</button>
+        </td>
+      </tr>`,
+        )
+        .join('')
+    : '<tr><td colspan="7" class="empty-state">Nothing here yet.</td></tr>';
+}
+
+async function loadMasterData() {
+  document.querySelectorAll('[data-master-kind]').forEach((b) => b.classList.toggle('active', b.dataset.masterKind === masterKind));
+  try {
+    const res = await api(`/admin/master-data?kind=${masterKind}&withUsage=true`);
+    masterCache = res.data;
+    renderMasterData();
+  } catch (err) {
+    showToast(err.message, true);
+  }
+}
+
+function openMasterModal(item = null) {
+  const kindName = MASTER_KIND_LABEL[masterKind];
+  $('master-modal-title').textContent = item ? `Edit ${kindName}` : `Add ${kindName}`;
+  $('master-id').value = item?.id || '';
+  $('master-kind').value = item?.kind || masterKind;
+  $('master-label').value = item?.label || '';
+  $('master-value').value = item?.value || '';
+  $('master-value').disabled = !!item;
+  $('master-value-hint').textContent = item
+    ? 'The code is stored on places, so it cannot be changed.'
+    : 'Stored on places and sent to the app. Made from the label if empty. It cannot be changed later.';
+  $('master-icon').value = item?.icon || '';
+  $('master-order').value = item ? item.sortOrder : '';
+  $('master-active').checked = item ? item.active : true;
+  $('master-modal').classList.remove('hidden');
+  $('master-label').focus();
+}
+
+document.querySelectorAll('[data-master-kind]').forEach((btn) =>
+  btn.addEventListener('click', () => {
+    masterKind = btn.dataset.masterKind;
+    $('filter-master').value = '';
+    loadMasterData();
+  }),
+);
+$('filter-master').addEventListener('input', renderMasterData);
+$('add-master-btn').addEventListener('click', () => openMasterModal());
+$('close-master-modal').addEventListener('click', () => $('master-modal').classList.add('hidden'));
+$('master-value').addEventListener('input', (e) => {
+  e.target.value = e.target.value.toUpperCase().replace(/[^A-Z0-9_]/g, '_');
+});
+
+$('master-form').addEventListener('submit', async (e) => {
+  e.preventDefault();
+  const id = $('master-id').value;
+  const order = $('master-order').value;
+  const body = {
+    label: $('master-label').value.trim(),
+    icon: $('master-icon').value.trim(),
+    active: $('master-active').checked,
+    ...(order !== '' ? { sortOrder: Number(order) } : {}),
+  };
+  try {
+    if (id) {
+      await api(`/admin/master-data/${id}`, { method: 'PUT', body: JSON.stringify(body) });
+      showToast('Saved');
+    } else {
+      const value = $('master-value').value.trim();
+      await api('/admin/master-data', {
+        method: 'POST',
+        body: JSON.stringify({ ...body, kind: $('master-kind').value, ...(value ? { value } : {}), ...(body.icon ? {} : { icon: undefined }) }),
+      });
+      showToast('Added');
+    }
+    $('master-modal').classList.add('hidden');
+    loadMasterData();
+  } catch (err) {
+    showToast(err.message, true);
+  }
+});
+
+$('master-body').addEventListener('change', async (e) => {
+  const id = e.target.dataset?.masterToggle;
+  if (!id) return;
+  try {
+    await api(`/admin/master-data/${id}`, { method: 'PUT', body: JSON.stringify({ active: e.target.checked }) });
+    showToast(e.target.checked ? 'Turned on' : 'Turned off. Places that already use it keep it');
+  } catch (err) {
+    showToast(err.message, true);
+  }
+  loadMasterData();
+});
+
+$('master-body').addEventListener('click', async (e) => {
+  const btn = e.target.closest('button');
+  if (!btn) return;
+  const item = masterCache.find((m) => m.id === (btn.dataset.masterEdit || btn.dataset.masterDel));
+  if (!item) return;
+  if (btn.dataset.masterEdit) openMasterModal(item);
+  if (btn.dataset.masterDel && confirm(`Delete "${item.label}"? This cannot be undone.`)) {
+    try {
+      await api(`/admin/master-data/${item.id}`, { method: 'DELETE' });
+      showToast('Deleted');
+      loadMasterData();
+    } catch (err) {
+      showToast(err.message, true);
+    }
+  }
+});

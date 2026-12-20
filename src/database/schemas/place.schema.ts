@@ -4,6 +4,7 @@ import { PlaceCategory, PlacePublishState, PlaceStatus } from '../../common/enum
 import { normalizePlaceOutput } from './place-normalize';
 import { generateUuid } from '../../common/utils/crypto.util';
 import { baseSchemaOptions } from './schema-options';
+import { isStale, placeCompleteness } from '../../modules/places/place-quality';
 
 export type PlaceDocument = Place & Document<string>;
 
@@ -21,13 +22,13 @@ export class Place {
   @Prop({ type: String, required: true, unique: true, lowercase: true, trim: true })
   slug: string;
 
+  /** A CATEGORY value from the master data screens (built-in values are the PlaceCategory enum). */
   @Prop({
     type: String,
-    enum: PlaceCategory,
     required: true,
     index: true,
   })
-  category: PlaceCategory;
+  category: PlaceCategory | string;
 
   @Prop({ type: String, default: '' })
   description: string;
@@ -109,8 +110,12 @@ export class Place {
   @Prop({ type: Number, default: undefined, min: 0, index: true })
   reviewCount?: number;
 
-  @Prop({ type: Date, default: undefined })
+  @Prop({ type: Date, default: undefined, index: true })
   lastVerifiedAt?: Date;
+
+  /** Admin user who last pressed "Mark as verified" (admin only). */
+  @Prop({ type: String, default: undefined })
+  lastVerifiedBy?: string;
 
   @Prop({ type: String, default: null })
   provider: string | null;
@@ -186,6 +191,7 @@ export const ADMIN_ONLY_PLACE_FIELDS = [
   'reviewNote',
   'createdBy',
   'updatedBy',
+  'lastVerifiedBy',
 ] as const;
 for (const key of ['toJSON', 'toObject'] as const) {
   const base = baseSchemaOptions[key] as any;
@@ -222,5 +228,7 @@ export function toAdminPlace(doc: PlaceDocument): Record<string, any> {
     if (v !== undefined && v !== null) json[f] = v;
   }
   json.publishState = json.publishState || PlacePublishState.PUBLISHED;
+  json.completeness = placeCompleteness(doc.toObject());
+  json.verificationStale = isStale(doc);
   return json;
 }

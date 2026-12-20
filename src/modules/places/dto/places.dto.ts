@@ -13,6 +13,7 @@ import {
   IsNumber,
   IsOptional,
   IsString,
+  IsUrl,
   Length,
   Matches,
   Max,
@@ -29,6 +30,15 @@ import {
   TimeOfDay,
   WeekDay,
 } from '../../../common/enums';
+
+/** Master data codes (categories, tags, facilities): UPPER_SNAKE_CASE. */
+export const MASTER_CODE = /^[A-Z][A-Z0-9_]{1,49}$/;
+
+/** + country code and 8-15 digits in total; spaces, dashes, dots and brackets allowed between them. */
+export const PHONE_PATTERN = /^\+(?=(?:[\s().-]*\d){8,15}[\s().-]*$)[\d\s().-]+$/;
+
+/** Links the app opens: https only, with a real host. */
+export const HTTPS_URL = { protocols: ['https'], require_protocol: true, require_valid_protocol: true };
 
 export const HH_MM = /^([01]\d|2[0-3]):[0-5]\d$/;
 export const DATE_YMD = /^\d{4}-\d{2}-\d{2}$/;
@@ -53,10 +63,11 @@ export class ListPlacesQueryDto extends PaginationQueryDto {
   @IsString()
   destinationId?: string;
 
-  @ApiPropertyOptional({ enum: PlaceCategory })
+  @ApiPropertyOptional({ example: PlaceCategory.BEACH, description: 'A category value from GET /meta/place-enums' })
   @IsOptional()
-  @IsEnum(PlaceCategory)
-  category?: PlaceCategory;
+  @Transform(({ value }) => (typeof value === 'string' ? value.trim().toUpperCase() : value))
+  @Matches(MASTER_CODE, { message: 'category must be a category value from /meta/place-enums' })
+  category?: string;
 
   @ApiPropertyOptional()
   @IsOptional()
@@ -70,8 +81,8 @@ export class ListPlacesQueryDto extends PaginationQueryDto {
   @IsOptional()
   @Transform(toList)
   @IsArray()
-  @IsEnum(PlaceTag, { each: true })
-  tags?: PlaceTag[];
+  @Matches(MASTER_CODE, { each: true, message: 'each tag must be a tag value from /meta/place-enums' })
+  tags?: string[];
 
   @ApiPropertyOptional({ description: 'true = free entry only, false = paid entry only' })
   @IsOptional()
@@ -137,10 +148,11 @@ export class NearbyPlacesQueryDto {
   @Max(500)
   radiusKm?: number = 10;
 
-  @ApiPropertyOptional({ enum: PlaceCategory })
+  @ApiPropertyOptional({ example: PlaceCategory.BEACH })
   @IsOptional()
-  @IsEnum(PlaceCategory)
-  category?: PlaceCategory;
+  @Transform(({ value }) => (typeof value === 'string' ? value.trim().toUpperCase() : value))
+  @Matches(MASTER_CODE, { message: 'category must be a category value from /meta/place-enums' })
+  category?: string;
 }
 
 // ==================== Nested place objects ====================
@@ -158,11 +170,11 @@ export class PlaceMediaDto {
   @MaxLength(300)
   caption?: string;
 
-  @ApiPropertyOptional({ example: '© Photographer' })
-  @IsOptional()
+  @ApiProperty({ example: '© Jane Doe, CC BY 4.0', description: 'Required: photographer and/or licence' })
   @IsString()
+  @IsNotEmpty({ message: 'credit is required: add the photographer or licence for every photo' })
   @MaxLength(300)
-  credit?: string;
+  credit: string;
 
   @ApiPropertyOptional({ example: true })
   @IsOptional()
@@ -336,10 +348,13 @@ export class BestTimeToVisitDto {
 }
 
 export class ContactInfoDto {
-  @ApiPropertyOptional({ example: '+91 562 222 6431' })
+  @ApiPropertyOptional({ example: '+91 562 222 6431', description: 'International format: + country code, then 7-14 more digits' })
   @IsOptional()
   @IsString()
   @MaxLength(40)
+  @Matches(PHONE_PATTERN, {
+    message: 'phone must be in international format, e.g. +91 562 222 6431 (+ country code, 8-15 digits)',
+  })
   phone?: string;
 
   @ApiPropertyOptional({ example: 'info@example.com' })
@@ -347,10 +362,11 @@ export class ContactInfoDto {
   @IsEmail()
   email?: string;
 
-  @ApiPropertyOptional({ example: 'https://example.com' })
+  @ApiPropertyOptional({ example: 'https://example.com', description: 'https only' })
   @IsOptional()
   @IsString()
   @MaxLength(2000)
+  @IsUrl(HTTPS_URL, { message: 'contactInfo.website must be a full https:// link' })
   website?: string;
 }
 
@@ -372,9 +388,9 @@ export class CreatePlaceDto {
   @IsNotEmpty()
   slug: string;
 
-  @ApiProperty({ enum: PlaceCategory, example: PlaceCategory.BEACH })
-  @IsEnum(PlaceCategory)
-  category: PlaceCategory;
+  @ApiProperty({ example: PlaceCategory.BEACH, description: 'An active category value from GET /meta/place-enums' })
+  @Matches(MASTER_CODE, { message: 'category must be a category value from /meta/place-enums' })
+  category: string;
 
   @ApiPropertyOptional({ example: 'Popular beach in North Goa' })
   @IsOptional()
@@ -455,17 +471,19 @@ export class CreatePlaceDto {
   @Type(() => BestTimeToVisitDto)
   bestTimeToVisit?: BestTimeToVisitDto;
 
-  @ApiPropertyOptional({ enum: PlaceTag, isArray: true })
+  @ApiPropertyOptional({ type: [String], example: [PlaceTag.HISTORY], description: 'Active tag values from GET /meta/place-enums' })
   @IsOptional()
   @IsArray()
-  @IsEnum(PlaceTag, { each: true })
-  tags?: PlaceTag[];
+  @ArrayMaxSize(30)
+  @Matches(MASTER_CODE, { each: true, message: 'each tag must be a tag value from /meta/place-enums' })
+  tags?: string[];
 
-  @ApiPropertyOptional({ enum: PlaceFacility, isArray: true })
+  @ApiPropertyOptional({ type: [String], example: [PlaceFacility.PARKING], description: 'Active facility values from GET /meta/place-enums' })
   @IsOptional()
   @IsArray()
-  @IsEnum(PlaceFacility, { each: true })
-  facilities?: PlaceFacility[];
+  @ArrayMaxSize(30)
+  @Matches(MASTER_CODE, { each: true, message: 'each facility must be a facility value from /meta/place-enums' })
+  facilities?: string[];
 
   @ApiPropertyOptional({ type: [String], example: ['Buy tickets online to skip the queue'] })
   @IsOptional()
@@ -483,9 +501,10 @@ export class CreatePlaceDto {
   @MaxLength(300, { each: true })
   rules?: string[];
 
-  @ApiPropertyOptional()
+  @ApiPropertyOptional({ description: 'Legacy; prefer contactInfo.website. https only' })
   @IsOptional()
   @IsString()
+  @IsUrl(HTTPS_URL, { message: 'website must be a full https:// link' })
   website?: string;
 
   @ApiPropertyOptional({ type: ContactInfoDto })
@@ -494,10 +513,11 @@ export class CreatePlaceDto {
   @Type(() => ContactInfoDto)
   contactInfo?: ContactInfoDto;
 
-  @ApiPropertyOptional({ example: 'https://tickets.example.com/agra-fort' })
+  @ApiPropertyOptional({ example: 'https://tickets.example.com/agra-fort', description: 'https only' })
   @IsOptional()
   @IsString()
   @MaxLength(2000)
+  @IsUrl(HTTPS_URL, { message: 'bookingUrl must be a full https:// link' })
   bookingUrl?: string;
 
   @ApiPropertyOptional({ example: '2026-12-01T00:00:00Z' })

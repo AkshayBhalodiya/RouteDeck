@@ -91,6 +91,10 @@
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 10c0 7-9 13-9 13s-9-6-9-13a9 9 0 0 1 18 0z"/><circle cx="12" cy="10" r="3"/></svg>
             Places & Attractions
           </button>
+          <button class="nav-btn" data-tab="masterdata" data-admin-only>
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M20.59 13.41l-7.17 7.17a2 2 0 0 1-2.83 0L2 12V2h10l8.59 8.59a2 2 0 0 1 0 2.82z"/><line x1="7" y1="7" x2="7.01" y2="7"/></svg>
+            Master Data
+          </button>
         </nav>
 
         <div class="nav-section-label" data-admin-only>Operations</div>
@@ -210,21 +214,49 @@
                 <option value="IN_REVIEW">In review</option>
                 <option value="PUBLISHED">Published</option>
               </select>
+              <button id="places-verify-selected-btn" class="btn btn-secondary hidden">Mark verified</button>
               <button id="places-publish-selected-btn" class="btn btn-secondary hidden" data-admin-only>Publish selected</button>
               <button id="places-unpublish-selected-btn" class="btn btn-secondary hidden" data-admin-only>Unpublish selected</button>
               <button id="places-delete-selected-btn" class="btn btn-danger hidden" data-admin-only>Delete selected</button>
               <button id="places-delete-all-btn" class="btn btn-danger" data-admin-only>Delete all…</button>
               <button class="btn btn-secondary" data-open-import="places" data-admin-only>Import CSV / Excel</button>
+              <button id="places-export-btn" class="btn btn-secondary" data-admin-only>Export…</button>
               <button id="add-place-btn" class="btn btn-primary">+ Add Place</button>
             </div>
           </div>
+          <div class="quality-bar" id="places-quality" aria-label="Data quality filters"></div>
           <div class="card card-table table-wrap">
             <table>
-              <thead><tr><th class="col-check"><input type="checkbox" id="places-select-all" title="Select all shown places" aria-label="Select all shown places" /></th><th>Name</th><th>Category</th><th>Destination</th><th>Rating</th><th>Status</th><th>Publishing</th><th>Actions</th></tr></thead>
+              <thead><tr><th class="col-check"><input type="checkbox" id="places-select-all" title="Select all shown places" aria-label="Select all shown places" /></th><th>Name</th><th>Category</th><th>Destination</th><th>Rating</th><th>Status</th><th>Publishing</th><th title="Editor sections that have content">Complete</th><th>Verified</th><th>Actions</th></tr></thead>
               <tbody id="places-body"></tbody>
             </table>
           </div>
           <div class="pager" id="places-pager"></div>
+        </section>
+
+        <!-- Master Data Tab -->
+        <section id="tab-masterdata" class="tab-panel hidden">
+          <div class="page-header">
+            <div>
+              <h2>Master Data</h2>
+              <p class="page-desc">Categories, tags and facilities places can use. Only active values reach the app (GET /meta/place-enums, cached for up to an hour).</p>
+            </div>
+            <div class="toolbar">
+              <div class="segmented" id="master-kind-switch" role="tablist" aria-label="List">
+                <button type="button" class="seg-btn active" data-master-kind="CATEGORY" role="tab">Categories</button>
+                <button type="button" class="seg-btn" data-master-kind="TAG" role="tab">Tags</button>
+                <button type="button" class="seg-btn" data-master-kind="FACILITY" role="tab">Facilities</button>
+              </div>
+              <input id="filter-master" class="search-input" placeholder="Filter..." />
+              <button id="add-master-btn" class="btn btn-primary">+ Add</button>
+            </div>
+          </div>
+          <div class="card card-table table-wrap">
+            <table>
+              <thead><tr><th>Order</th><th>Icon</th><th>Label</th><th>Value</th><th>Used by</th><th>Active</th><th>Actions</th></tr></thead>
+              <tbody id="master-body"></tbody>
+            </table>
+          </div>
         </section>
 
         <!-- Users Tab -->
@@ -400,43 +432,31 @@
   </div>
 
   <div id="place-modal" class="modal-backdrop hidden">
-    <div class="modal">
-      <div class="modal-header">
-        <h3 id="place-modal-title">Add Place</h3>
-        <button id="close-place-modal" class="btn btn-secondary btn-sm">Close</button>
+    <div class="modal pe-modal" role="dialog" aria-modal="true" aria-labelledby="place-modal-title">
+      <div class="pe-header">
+        <div>
+          <h3 id="place-modal-title">Add Place</h3>
+          <div id="pe-subtitle" class="pe-subtitle"></div>
+        </div>
+        <div class="pe-header-actions">
+          <span id="pe-completeness" class="pe-completeness"></span>
+          <button type="button" id="pe-verify" class="btn btn-secondary btn-sm hidden" title="Set the last verified date to today">Mark as verified</button>
+          <button type="button" id="close-place-modal" class="btn btn-secondary btn-sm">Close</button>
+        </div>
       </div>
-      <form id="place-form">
-        <input type="hidden" id="place-id" />
-        <div class="form-group"><label for="place-dest">Destination</label><select id="place-dest" required></select></div>
-        <div class="form-row">
-          <div class="form-group"><label for="place-name">Name</label><input id="place-name" required /></div>
-          <div class="form-group"><label for="place-slug">Slug</label><input id="place-slug" required /></div>
-        </div>
-        <div class="form-row">
-          <div class="form-group">
-            <label for="place-category">Category</label>
-            <select id="place-category">
-              <option value="TOURIST_ATTRACTION">TOURIST_ATTRACTION</option><option value="BEACH">BEACH</option><option value="HISTORICAL_PLACE">HISTORICAL_PLACE</option><option value="MUSEUM">MUSEUM</option><option value="RESTAURANT">RESTAURANT</option><option value="CAFE">CAFE</option><option value="SHOPPING">SHOPPING</option><option value="ADVENTURE_ACTIVITY">ADVENTURE_ACTIVITY</option><option value="NATURE_PARK">NATURE_PARK</option><option value="RELIGIOUS_PLACE">RELIGIOUS_PLACE</option><option value="ENTERTAINMENT">ENTERTAINMENT</option><option value="OTHER">OTHER</option>
-            </select>
-          </div>
-          <div class="form-group"><label for="place-rating">Rating</label><input id="place-rating" type="number" step="0.1" min="0" max="5" value="4.5" /></div>
-        </div>
-        <div class="form-row">
-          <div class="form-group"><label for="place-lat">Latitude</label><input id="place-lat" type="number" step="any" required /></div>
-          <div class="form-group"><label for="place-lon">Longitude</label><input id="place-lon" type="number" step="any" required /></div>
-        </div>
-        <div class="form-group"><label for="place-desc">Description</label><textarea id="place-desc" rows="2"></textarea></div>
-        <div class="form-group">
-          <label for="place-image-url">Images <span id="place-images-count" class="label-hint"></span></label>
-          <div id="place-images-list" class="image-list"></div>
-          <div class="image-add-row">
-            <input id="place-image-url" type="url" placeholder="Paste an image URL (https://…) and press Enter" />
-            <button type="button" id="place-image-add" class="btn btn-secondary btn-sm">Add</button>
-          </div>
-          <small class="field-hint">The first image is the cover. Paste several URLs at once (one per line or separated by spaces) to add them all.</small>
-        </div>
-        <button type="submit" class="btn btn-primary btn-full">Save Place</button>
+      <div id="pe-review-note" class="pe-review-note hidden"></div>
+      <form id="place-form" class="pe-body" novalidate>
+        <nav class="pe-tabs" id="pe-tabs" role="tablist" aria-label="Place sections"></nav>
+        <div class="pe-panels" id="pe-panels"></div>
       </form>
+      <div class="pe-footer">
+        <div id="pe-errors" class="pe-errors" role="alert"></div>
+        <div class="pe-footer-actions">
+          <button type="button" class="btn btn-secondary" id="pe-save">Save</button>
+          <button type="button" class="btn btn-primary hidden" id="pe-save-submit">Save &amp; submit for review</button>
+          <button type="button" class="btn btn-primary hidden" id="pe-save-publish" data-admin-only>Save &amp; publish</button>
+        </div>
+      </div>
     </div>
   </div>
 
@@ -525,7 +545,16 @@
         <h3 id="import-title">Import</h3>
         <button id="close-import-modal" class="btn btn-secondary btn-sm">Close</button>
       </div>
+      <div class="segmented import-kind hidden" id="import-kind" role="tablist" aria-label="What to import">
+        <button type="button" class="seg-btn" data-import-kind="places" role="tab">Places</button>
+        <button type="button" class="seg-btn" data-import-kind="hours" role="tab">Opening hours</button>
+        <button type="button" class="seg-btn" data-import-kind="prices" role="tab">Prices</button>
+      </div>
       <p id="import-desc" class="page-desc" style="margin-bottom:12px;"></p>
+      <label class="checkbox-row import-update hidden" id="import-update-wrap">
+        <input type="checkbox" id="import-update" />
+        Update places that already exist (matched by slug). Only filled cells are changed.
+      </label>
       <div class="import-templates">
         <span>Download template:</span>
         <button type="button" class="btn btn-secondary btn-sm" data-import-template="xlsx">Excel (.xlsx)</button>
@@ -543,6 +572,35 @@
         </div>
       </form>
       <div id="import-results"></div>
+    </div>
+  </div>
+
+  <div id="export-modal" class="modal-backdrop hidden">
+    <div class="modal" style="max-width: 520px;">
+      <div class="modal-header">
+        <h3>Export places</h3>
+        <button id="close-export-modal" class="btn btn-secondary btn-sm">Close</button>
+      </div>
+      <form id="export-form">
+        <div class="form-group">
+          <label for="export-entity">What to export</label>
+          <select id="export-entity">
+            <option value="places">Places (one row per place)</option>
+            <option value="hours">Opening hours (one row per period or closure)</option>
+            <option value="prices">Prices (one row per price)</option>
+          </select>
+        </div>
+        <div class="form-group">
+          <label for="export-format">Format</label>
+          <select id="export-format">
+            <option value="xlsx">Excel (.xlsx)</option>
+            <option value="csv">CSV</option>
+          </select>
+        </div>
+        <p id="export-scope" class="page-desc"></p>
+        <p class="page-desc">The file uses the import columns, so you can edit it and import it back.</p>
+        <button type="submit" id="export-submit" class="btn btn-primary btn-full">Download</button>
+      </form>
     </div>
   </div>
 
@@ -567,6 +625,34 @@
     </div>
   </div>
 
+  <div id="master-modal" class="modal-backdrop hidden">
+    <div class="modal">
+      <div class="modal-header">
+        <h3 id="master-modal-title">Add</h3>
+        <button id="close-master-modal" class="btn btn-secondary btn-sm">Close</button>
+      </div>
+      <form id="master-form">
+        <input type="hidden" id="master-id" />
+        <input type="hidden" id="master-kind" />
+        <div class="form-group"><label for="master-label">Label</label><input id="master-label" maxlength="60" required placeholder="e.g. Street food" /></div>
+        <div class="form-group">
+          <label for="master-value">Value (code)</label>
+          <input id="master-value" maxlength="50" pattern="[A-Z][A-Z0-9_]{1,49}" placeholder="STREET_FOOD" />
+          <small class="field-hint" id="master-value-hint">Stored on places and sent to the app. Made from the label if empty. It can't be changed later.</small>
+        </div>
+        <div class="form-row">
+          <div class="form-group">
+            <label for="master-icon">Icon</label>
+            <input id="master-icon" maxlength="64" placeholder="Emoji (🍢) or icon name (utensils)" />
+          </div>
+          <div class="form-group"><label for="master-order">Sort order</label><input id="master-order" type="number" min="0" step="1" placeholder="Last" /></div>
+        </div>
+        <label class="checkbox-row"><input type="checkbox" id="master-active" checked /> Active (shown in the app and selectable on places)</label>
+        <button type="submit" class="btn btn-primary btn-full" style="margin-top:14px;">Save</button>
+      </form>
+    </div>
+  </div>
+
   <div id="place-history-modal" class="modal-backdrop hidden">
     <div class="modal" style="max-width: 760px;">
       <div class="modal-header">
@@ -578,6 +664,9 @@
   </div>
 
   <div id="toast" class="toast hidden"></div>
+  <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" integrity="sha256-p4NxAoJBhIIN+hmNHrzRCf9tD/miZyoHS5obTRR9BMY=" crossorigin="" />
+  <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js" integrity="sha256-20nQCchB9co0qIjJZRGuk2/Z9VM+kNiyxNV1lvTlZBo=" crossorigin="" defer></script>
   <script src="/admin/admin.js"></script>
+  <script src="/admin/place-editor.js"></script>
 </body>
 </html>

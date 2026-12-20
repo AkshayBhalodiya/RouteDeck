@@ -48,6 +48,8 @@ describe('RouteDeck Backend End-to-End Tests (MongoDB)', () => {
 
   const editorEmail = `e2e.editor.${runId}@routedeck.test`;
   let editorToken = '';
+  let secondPlaceId = '';
+  const richPlaceIdForMaster = () => secondPlaceId;
 
   /** New admin places start as DRAFT; publish them so the public API can see them. */
   const publishPlace = (id: string) =>
@@ -87,6 +89,10 @@ describe('RouteDeck Backend End-to-End Tests (MongoDB)', () => {
         connection.collection('places').deleteMany({
           slug: { $regex: `^e2e-baga-${runId}` },
         }),
+        connection.collection('place_master_data').deleteMany({
+          value: { $regex: `^E2E_${runId}` },
+        }),
+        connection.collection('media_files').deleteMany({ originalName: { $regex: `^e2e-${runId}` } }),
         connection.collection('place_reports').deleteMany({
           userId: { $in: [userId, friendId] },
         }),
@@ -511,8 +517,8 @@ describe('RouteDeck Backend End-to-End Tests (MongoDB)', () => {
           reviewCount: 900,
           shortDescription: 'Portuguese fort with a lighthouse',
           media: [
-            { url: 'https://img.test/a.jpg', caption: 'Walls', order: 2 },
-            { url: 'https://img.test/b.jpg', caption: 'Lighthouse', isCover: true, order: 1 },
+            { url: 'https://img.test/a.jpg', caption: 'Walls', credit: '© E2E', order: 2 },
+            { url: 'https://img.test/b.jpg', caption: 'Lighthouse', credit: '© E2E', isCover: true, order: 1 },
           ],
           // Tuesday only, 10:00–12:00 (2027-01-12 is a Tuesday)
           openingHours: { weekly: weekly(['TUE'], '10:00', '12:00'), note: 'Last entry 11:30' },
@@ -535,7 +541,7 @@ describe('RouteDeck Backend End-to-End Tests (MongoDB)', () => {
       const p = detail.body.data;
       expect(p.status).toBe('ACTIVE');
       expect(p.openingHours.timezone).toBe('Asia/Kolkata');
-      expect(p.media[0]).toMatchObject({ url: 'https://img.test/b.jpg', isCover: true, order: 1 });
+      expect(p.media[0]).toMatchObject({ url: 'https://img.test/b.jpg', credit: '© E2E', isCover: true, order: 1 });
       expect(p.images[0]).toBe('https://img.test/b.jpg');
       expect(p.entryFee).toMatchObject({ isFree: false, prices: [{ label: 'Adult', amount: 50, currency: 'INR' }] });
       expect(p.visitDuration).toEqual({ minMinutes: 45, maxMinutes: 90 });
@@ -894,6 +900,7 @@ describe('RouteDeck Backend End-to-End Tests (MongoDB)', () => {
         })
         .expect(201);
       draftId = res.body.data.id;
+      secondPlaceId = draftId;
       expect(res.body.data.publishState).toBe('DRAFT');
 
       await request(app.getHttpServer()).get(`/api/v1/places/${draftId}`).expect(404);
@@ -992,6 +999,367 @@ describe('RouteDeck Backend End-to-End Tests (MongoDB)', () => {
         .expect(200);
       expect(filtered.body.data.length).toBeGreaterThanOrEqual(2);
       expect(filtered.body.data.every((l: any) => l.targetType === 'PLACE')).toBe(true);
+    });
+  });
+
+  describe('8. Master data: categories, tags & facilities (C4)', () => {
+    const tagValue = `E2E_${runId}_STREET_FOOD`;
+    let tagId = '';
+    const admin = (r: request.Test) => r.set('Authorization', `Bearer ${adminToken}`);
+
+    it('Built-in values are seeded and editors can read but not write', async () => {
+      const list = await request(app.getHttpServer())
+        .get('/api/v1/admin/master-data?kind=TAG&withUsage=true')
+        .set('Authorization', `Bearer ${editorToken}`)
+        .expect(200);
+      const history = list.body.data.find((t: any) => t.value === 'HISTORY');
+      expect(history).toMatchObject({ kind: 'TAG', label: 'History', active: true });
+      expect(history.usageCount).toBeGreaterThanOrEqual(1);
+      await request(app.getHttpServer())
+        .post('/api/v1/admin/master-data')
+        .set('Authorization', `Bearer ${editorToken}`)
+        .send({ kind: 'TAG', label: 'Nope' })
+        .expect(403);
+    });
+
+    it('Admin adds a tag with an icon; it feeds /meta/place-enums and places can use it', async () => {
+      const created = await admin(request(app.getHttpServer()).post('/api/v1/admin/master-data'))
+        .send({ kind: 'TAG', value: tagValue, label: 'Street food', icon: '🍢' })
+        .expect(201);
+      tagId = created.body.data.id;
+      expect(created.body.data).toMatchObject({ value: tagValue, active: true });
+      await admin(request(app.getHttpServer()).post('/api/v1/admin/master-data'))
+        .send({ kind: 'TAG', value: tagValue, label: 'Again' })
+        .expect(409);
+
+      const meta = await request(app.getHttpServer()).get('/api/v1/meta/place-enums').expect(200);
+      expect(meta.body.data.tags).toContainEqual({ value: tagValue, label: 'Street food', icon: '🍢' });
+
+      await admin(request(app.getHttpServer()).put(`/api/v1/admin/places/${placeId}`))
+        .send({ tags: [tagValue] })
+        .expect(200);
+      const filtered = await request(app.getHttpServer())
+        .get(`/api/v1/destinations/${destinationId}/places?tags=${tagValue}`)
+        .expect(200);
+      expect(filtered.body.data.map((p: any) => p.id)).toEqual([placeId]);
+    });
+
+    it('A turned-off tag is hidden from the app and rejected for new use, but existing places keep it', async () => {
+      await admin(request(app.getHttpServer()).put(`/api/v1/admin/master-data/${tagId}`))
+        .send({ active: false, label: 'Street food stalls' })
+        .expect(200);
+      const meta = await request(app.getHttpServer()).get('/api/v1/meta/place-enums').expect(200);
+      expect(meta.body.data.tags.map((t: any) => t.value)).not.toContain(tagValue);
+
+      // The place that already has it can still be saved with it.
+      await admin(request(app.getHttpServer()).put(`/api/v1/admin/places/${placeId}`))
+        .send({ tags: [tagValue, 'BEACH'] })
+        .expect(200);
+      // Another place can't start using it.
+      const res = await admin(request(app.getHttpServer()).put(`/api/v1/admin/places/${richPlaceIdForMaster()}`))
+        .send({ tags: [tagValue] })
+        .expect(400);
+      expect(res.body.error.details[0]).toMatchObject({ field: 'tags' });
+      expect(res.body.error.details[0].message).toContain('turned off');
+
+      // In use, so it can't be deleted.
+      await admin(request(app.getHttpServer()).delete(`/api/v1/admin/master-data/${tagId}`)).expect(409);
+      await admin(request(app.getHttpServer()).put(`/api/v1/admin/places/${placeId}`))
+        .send({ tags: ['BEACH'] })
+        .expect(200);
+      await admin(request(app.getHttpServer()).delete(`/api/v1/admin/master-data/${tagId}`)).expect(200);
+
+      const audit = await admin(
+        request(app.getHttpServer()).get(`/api/v1/admin/audit-logs?targetType=MASTER_DATA&targetId=${tagId}`),
+      ).expect(200);
+      expect(audit.body.data.map((l: any) => l.action)).toEqual([
+        'MASTER_DATA_DELETED',
+        'MASTER_DATA_UPDATED',
+        'MASTER_DATA_CREATED',
+      ]);
+    });
+
+    it('Unknown categories are rejected with the allowed list', async () => {
+      const res = await admin(request(app.getHttpServer()).post('/api/v1/admin/places'))
+        .send({
+          destinationId,
+          name: 'E2E Unknown Category',
+          slug: `e2e-baga-${runId}-unknown`,
+          category: 'SPACEPORT',
+          latitude: 15,
+          longitude: 74,
+        })
+        .expect(400);
+      expect(res.body.error.details[0].field).toBe('category');
+      expect(res.body.error.details[0].message).toContain('MUSEUM');
+    });
+  });
+
+  describe('9. Place editor: uploads and stricter contact checks (C1)', () => {
+    /** A PNG header that claims the given size (enough for the type and size checks). */
+    const png = (w: number, h: number) => {
+      const b = Buffer.alloc(64);
+      Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]).copy(b, 0);
+      b.writeUInt32BE(13, 8);
+      b.write('IHDR', 12, 'ascii');
+      b.writeUInt32BE(w, 16);
+      b.writeUInt32BE(h, 20);
+      return b;
+    };
+
+    it('Editors upload photos; type and size are checked from the bytes; the image is served publicly', async () => {
+      const up = await request(app.getHttpServer())
+        .post('/api/v1/admin/media')
+        .set('Authorization', `Bearer ${editorToken}`)
+        .attach('file', png(1200, 800), { filename: `e2e-${runId}-ok.png`, contentType: 'image/png' })
+        .expect(201);
+      expect(up.body.data).toMatchObject({ width: 1200, height: 800, contentType: 'image/png' });
+      expect(up.body.data.url).toMatch(/\/api\/v1\/media\/[\w-]+\.png$/);
+
+      const path = new URL(up.body.data.url).pathname;
+      const img = await request(app.getHttpServer()).get(path).expect(200);
+      expect(img.headers['content-type']).toBe('image/png');
+      expect(img.headers['cache-control']).toContain('immutable');
+
+      const small = await request(app.getHttpServer())
+        .post('/api/v1/admin/media')
+        .set('Authorization', `Bearer ${editorToken}`)
+        .attach('file', png(300, 200), { filename: `e2e-${runId}-small.png`, contentType: 'image/png' })
+        .expect(400);
+      expect(small.body.message).toContain('at least 600x400');
+
+      await request(app.getHttpServer())
+        .post('/api/v1/admin/media')
+        .set('Authorization', `Bearer ${editorToken}`)
+        .attach('file', Buffer.from('not really an image, just text pretending'), {
+          filename: `e2e-${runId}-fake.jpg`,
+          contentType: 'image/jpeg',
+        })
+        .expect(400);
+      await request(app.getHttpServer())
+        .post('/api/v1/admin/media')
+        .set('Authorization', `Bearer ${userToken}`)
+        .attach('file', png(1200, 800), { filename: `e2e-${runId}-user.png`, contentType: 'image/png' })
+        .expect(403);
+    });
+
+    it('Photos need a credit; phone must be international; links must be https', async () => {
+      const put = (body: any) =>
+        request(app.getHttpServer())
+          .put(`/api/v1/admin/places/${secondPlaceId}`)
+          .set('Authorization', `Bearer ${editorToken}`)
+          .send(body);
+      const noCredit = await put({ media: [{ url: 'https://img.test/c.jpg' }] }).expect(400);
+      expect(JSON.stringify(noCredit.body)).toContain('credit');
+      const phone = await put({ contactInfo: { phone: '562 222 6431' } }).expect(400);
+      expect(JSON.stringify(phone.body)).toContain('international format');
+      const http = await put({ contactInfo: { website: 'http://insecure.test' }, bookingUrl: 'http://tickets.test' }).expect(400);
+      expect(JSON.stringify(http.body)).toContain('https');
+
+      const ok = await put({
+        media: [{ url: 'https://img.test/c.jpg', credit: 'CC BY 4.0 Jane', isCover: true }],
+        contactInfo: { phone: '+1 (415) 555-0100', website: 'https://cafe.test' },
+        bookingUrl: 'https://tickets.cafe.test/book',
+        openingHours: {
+          weekly: [
+            { day: 'MON', periods: [{ open: '08:00', close: '12:00' }, { open: '16:00', close: '23:30' }] },
+            { day: 'TUE', closed: true },
+          ],
+          specialDays: [{ date: '2027-01-26', closed: true, note: 'Republic Day' }],
+          note: 'Kitchen closes 30 min early',
+        },
+        address: null,
+      }).expect(200);
+      expect(ok.body.data.contactInfo).toEqual({ phone: '+1 (415) 555-0100', website: 'https://cafe.test' });
+      expect(ok.body.data.openingHours.weekly[0].periods).toHaveLength(2);
+      expect(ok.body.data.openingHours.specialDays[0]).toMatchObject({ date: '2027-01-26', closed: true });
+    });
+  });
+
+  describe('10. Data quality, verification, export and bulk import (C2)', () => {
+    const admin = () => ({ Authorization: `Bearer ${adminToken}` });
+    const csv = (lines: string[]) => Buffer.from(lines.join('\n'), 'utf8');
+    const importCsv = (entity: string, lines: string[], qs = '') =>
+      request(app.getHttpServer())
+        .post(`/api/v1/admin/import/${entity}${qs}`)
+        .set(admin())
+        .attach('file', csv(lines), { filename: `e2e-${runId}-${entity}.csv`, contentType: 'text/csv' });
+
+    it('Each place has a completeness score; quality filters match the summary counts', async () => {
+      const list = await request(app.getHttpServer())
+        .get(`/api/v1/admin/places?destinationId=${destinationId}&limit=100`)
+        .set(admin())
+        .expect(200);
+      const rich = list.body.data.find((p: any) => p.id === secondPlaceId);
+      expect(rich.completeness).toMatchObject({ total: 9 });
+      expect(rich.completeness.missing).not.toContain('hours'); // hours were set in section 9
+      expect(rich.completeness.missing).not.toContain('contact');
+      expect(rich.completeness.score).toBe(9 - rich.completeness.missing.length);
+
+      const summary = await request(app.getHttpServer())
+        .get(`/api/v1/admin/places/quality?destinationId=${destinationId}`)
+        .set(admin())
+        .expect(200);
+      expect(summary.body.data.total).toBe(list.body.meta.total);
+      for (const section of ['hours', 'price', 'photos']) {
+        const filtered = await request(app.getHttpServer())
+          .get(`/api/v1/admin/places?destinationId=${destinationId}&missing=${section}&limit=100`)
+          .set(admin())
+          .expect(200);
+        expect(filtered.body.meta.total).toBe(summary.body.data.missing[section]);
+        filtered.body.data.forEach((p: any) => expect(p.completeness.missing).toContain(section));
+      }
+      const both = await request(app.getHttpServer())
+        .get(`/api/v1/admin/places?destinationId=${destinationId}&missing=hours,price&limit=100`)
+        .set(admin())
+        .expect(200);
+      both.body.data.forEach((p: any) => expect(p.completeness.missing).toEqual(expect.arrayContaining(['hours', 'price'])));
+      await request(app.getHttpServer()).get('/api/v1/admin/places?missing=nonsense').set(admin()).expect(400);
+      // Admin-only fields never reach the public API.
+      const pub = await request(app.getHttpServer()).get(`/api/v1/places/${placeId}`).expect(200);
+      expect(pub.body.data.completeness).toBeUndefined();
+      expect(pub.body.data.lastVerifiedBy).toBeUndefined();
+    });
+
+    it('"Mark as verified" sets lastVerifiedAt, clears the stale flag and is audited', async () => {
+      const unverifiedBefore = await request(app.getHttpServer())
+        .get(`/api/v1/admin/places?destinationId=${destinationId}&unverified=true&limit=100`)
+        .set(admin())
+        .expect(200);
+      expect(unverifiedBefore.body.data.map((p: any) => p.id)).toContain(secondPlaceId);
+
+      const res = await request(app.getHttpServer())
+        .post(`/api/v1/admin/places/${secondPlaceId}/verify`)
+        .set('Authorization', `Bearer ${editorToken}`)
+        .expect(201);
+      expect(new Date(res.body.data.lastVerifiedAt).getTime()).toBeGreaterThan(Date.now() - 60_000);
+      expect(res.body.data.verificationStale).toBe(false);
+
+      const unverifiedAfter = await request(app.getHttpServer())
+        .get(`/api/v1/admin/places?destinationId=${destinationId}&unverified=true&limit=100`)
+        .set(admin())
+        .expect(200);
+      expect(unverifiedAfter.body.data.map((p: any) => p.id)).not.toContain(secondPlaceId);
+
+      // Verified more than 6 months ago counts as stale again.
+      await connection
+        .collection('places')
+        .updateOne({ _id: placeId as any }, { $set: { lastVerifiedAt: new Date(Date.now() - 200 * 86_400_000) } });
+      const stale = await request(app.getHttpServer()).get(`/api/v1/admin/places/${placeId}`).set(admin()).expect(200);
+      expect(stale.body.data.verificationStale).toBe(true);
+
+      const bulk = await request(app.getHttpServer())
+        .post('/api/v1/admin/places/bulk-verify')
+        .set(admin())
+        .send({ ids: [placeId, secondPlaceId] })
+        .expect(201);
+      expect(bulk.body.data.verified).toBe(2);
+      await request(app.getHttpServer())
+        .post(`/api/v1/admin/places/${placeId}/verify`)
+        .set('Authorization', `Bearer ${userToken}`)
+        .expect(403);
+
+      const history = await request(app.getHttpServer())
+        .get(`/api/v1/admin/places/${secondPlaceId}/history`)
+        .set(admin())
+        .expect(200);
+      expect(history.body.data.map((l: any) => l.action)).toContain('PLACE_VERIFIED');
+    });
+
+    it('Exports places, hours and prices in the import format (Admin only)', async () => {
+      const hours = await request(app.getHttpServer())
+        .get(`/api/v1/admin/export/hours?format=csv&destinationId=${destinationId}`)
+        .set(admin())
+        .expect(200);
+      expect(hours.headers['content-type']).toContain('text/csv');
+      expect(hours.headers['content-disposition']).toMatch(/routedeck-hours-.*\.csv/);
+      const text = hours.text.replace(/^\uFEFF/, '');
+      const [header, ...lines] = text.trim().split(/\r?\n/);
+      expect(header.split(',')).toEqual(['placeSlug', 'day', 'date', 'closed', 'open', 'close', 'note', 'timezone', 'hoursNote', 'placeName']);
+      const mine = lines.filter((l) => l.startsWith(`e2e-baga-${runId}-draft,`));
+      expect(mine).toHaveLength(4); // MON x2, TUE closed, 2027-01-26 closed
+      expect(mine.join('\n')).toContain('16:00');
+
+      const places = await request(app.getHttpServer())
+        .get(`/api/v1/admin/export/places?destinationId=${destinationId}`)
+        .set(admin())
+        .buffer(true)
+        .parse((res, cb) => {
+          const chunks: Buffer[] = [];
+          res.on('data', (c: Buffer) => chunks.push(c));
+          res.on('end', () => cb(null, Buffer.concat(chunks)));
+        })
+        .expect(200);
+      expect(places.headers['content-type']).toContain('spreadsheetml');
+      expect((places.body as Buffer).subarray(0, 2).toString()).toBe('PK'); // a real .xlsx (zip)
+
+      await request(app.getHttpServer()).get('/api/v1/admin/export/prices').set('Authorization', `Bearer ${editorToken}`).expect(403);
+      await request(app.getHttpServer()).get('/api/v1/admin/export/users').set(admin()).expect(404);
+    });
+
+    it('Places import can update existing places; hours and prices import replace those sections', async () => {
+      const slug = `e2e-baga-${runId}-draft`;
+      const skip = await importCsv('places', ['slug,shortDescription', `${slug},Updated by import`]).expect(201);
+      expect(skip.body.data.rows[0].status).not.toBe('updated');
+
+      const dry = await importCsv('places', ['slug,shortDescription', `${slug},Updated by import`], '?mode=update&dryRun=true').expect(201);
+      expect(dry.body.data.rows[0]).toMatchObject({ status: 'valid' });
+      const upd = await importCsv('places', ['slug,shortDescription', `${slug},Updated by import`], '?mode=update').expect(201);
+      expect(upd.body.data).toMatchObject({ updated: 1, failed: 0 });
+      let place = await request(app.getHttpServer()).get(`/api/v1/admin/places/${secondPlaceId}`).set(admin()).expect(200);
+      expect(place.body.data.shortDescription).toBe('Updated by import');
+      expect(place.body.data.contactInfo.phone).toBe('+1 (415) 555-0100'); // empty cells leave fields alone
+
+      const hours = await importCsv('hours', [
+        'placeSlug,day,date,closed,open,close,note,timezone,hoursNote',
+        `${slug},wed,,,10:00,14:00,,Asia/Kolkata,Imported hours`,
+        `${slug},WED,,,17:00,22:00,,,`,
+        `${slug},SUN,,true,,,,,`,
+        `${slug},,2027-08-15,true,,,Independence Day,,`,
+        `${slug},XYZ,,,10:00,11:00,,,`,
+        'no-such-place,MON,,,10:00,11:00,,,',
+      ]).expect(201);
+      // One bad row fails the whole place, so its hours are left as they were.
+      expect(hours.body.data.updated).toBe(0);
+      expect(hours.body.data.failed).toBeGreaterThan(0);
+      expect(JSON.stringify(hours.body.data.rows)).toContain('no-such-place');
+
+      const hoursOk = await importCsv('hours', [
+        'placeSlug,day,date,closed,open,close,note,timezone,hoursNote',
+        `${slug},wed,,,10:00,14:00,,Asia/Kolkata,Imported hours`,
+        `${slug},WED,,,17:00,22:00,,,`,
+        `${slug},SUN,,true,,,,,`,
+        `${slug},,2027-08-15,true,,,Independence Day,,`,
+      ]).expect(201);
+      expect(hoursOk.body.data).toMatchObject({ updated: 4, failed: 0 });
+
+      const prices = await importCsv('prices', [
+        'placeSlug,isFree,label,amount,currency,feeNote',
+        `${slug},false,Adult,250,,Cash only`,
+        `${slug},,Child,100,INR,`,
+      ]).expect(201);
+      expect(prices.body.data).toMatchObject({ failed: 0 });
+
+      place = await request(app.getHttpServer()).get(`/api/v1/admin/places/${secondPlaceId}`).set(admin()).expect(200);
+      const oh = place.body.data.openingHours;
+      expect(oh.weekly).toEqual([
+        { day: 'WED', periods: [{ open: '10:00', close: '14:00' }, { open: '17:00', close: '22:00' }] },
+        expect.objectContaining({ day: 'SUN', closed: true }),
+      ]);
+      expect(oh.specialDays).toEqual([expect.objectContaining({ date: '2027-08-15', closed: true, note: 'Independence Day' })]);
+      expect(oh).toMatchObject({ timezone: 'Asia/Kolkata', note: 'Imported hours' });
+      expect(place.body.data.entryFee).toMatchObject({ isFree: false, note: 'Cash only' });
+      expect(place.body.data.entryFee.prices).toEqual([
+        expect.objectContaining({ label: 'Adult', amount: 250 }),
+        expect.objectContaining({ label: 'Child', amount: 100, currency: 'INR' }),
+      ]);
+      expect(place.body.data.entryFee.prices[0].currency).toMatch(/^[A-Z]{3}$/);
+
+      const history = await request(app.getHttpServer())
+        .get(`/api/v1/admin/places/${secondPlaceId}/history`)
+        .set(admin())
+        .expect(200);
+      expect(JSON.stringify(history.body.data)).toContain('openingHours');
     });
   });
 

@@ -130,12 +130,26 @@ export const WEEK_DAY_BY_INDEX: WeekDay[] = [
 const toOptions = <T extends string>(labels: Record<T, string>) =>
   (Object.keys(labels) as T[]).map((value) => ({ value, label: labels[value] }));
 
-export function buildPlaceEnums() {
+export interface PlaceMasterOption {
+  value: string;
+  label: string;
+  icon?: string;
+}
+
+/**
+ * Lists for GET /meta/place-enums. Categories, tags and facilities come from the
+ * master data screens (active values only); the rest are fixed.
+ */
+export function buildPlaceEnums(master: {
+  categories: PlaceMasterOption[];
+  tags: PlaceMasterOption[];
+  facilities: PlaceMasterOption[];
+}) {
   return {
-    version: 1,
-    categories: toOptions(PLACE_CATEGORY_LABELS),
-    tags: toOptions(PLACE_TAG_LABELS),
-    facilities: toOptions(PLACE_FACILITY_LABELS),
+    version: 2,
+    categories: master.categories,
+    tags: master.tags,
+    facilities: master.facilities,
     timeOfDay: toOptions(TIME_OF_DAY_LABELS),
     days: toOptions(WEEK_DAY_LABELS),
     statuses: toOptions(PLACE_STATUS_LABELS),

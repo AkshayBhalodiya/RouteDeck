@@ -39,6 +39,9 @@ import {
   PlaceDocument,
   toAdminPlace,
 } from '../../database/schemas/place.schema';
+import { MasterDataKind } from '../../database/schemas/master-data.schema';
+import { isStale, placeCompleteness, QUALITY_SECTIONS } from './place-quality';
+import { MASTER_FIELD, MasterDataService } from '../master-data/master-data.service';
 import {
   CreatePlaceDto,
   ListPlacesQueryDto,
@@ -97,7 +100,25 @@ export class PlacesService {
     private readonly destinationModel: Model<DestinationDocument>,
     @InjectModel(ItineraryItem.name)
     private readonly itineraryItemModel: Model<ItineraryItemDocument>,
+    private readonly masterData: MasterDataService,
   ) {}
+
+  /** Category, tags and facilities must be active master data values (existing ones may stay). */
+  private async checkMasterValues(
+    set: Record<string, any>,
+    existing?: PlaceDocument,
+    errors: FieldError[] = [],
+  ) {
+    const checks: [MasterDataKind, string[], string[]][] = [];
+    if (set.category) checks.push([MasterDataKind.CATEGORY, [set.category], existing ? [existing.category] : []]);
+    if (set.tags) checks.push([MasterDataKind.TAG, set.tags, existing?.tags || []]);
+    if (set.facilities) checks.push([MasterDataKind.FACILITY, set.facilities, existing?.facilities || []]);
+    for (const [kind, values, keep] of checks) {
+      const msg = await this.masterData.check(kind, values, keep);
+      if (msg) errors.push({ field: MASTER_FIELD[kind], message: msg });
+    }
+    if (errors.length) throw fieldErrors(errors);
+  }
 
   // ==================== READ ====================
 
@@ -411,8 +432,7 @@ export class PlacesService {
     }
     if (set.lastVerifiedAt) set.lastVerifiedAt = new Date(set.lastVerifiedAt);
 
-    if (errors.length) throw fieldErrors(errors);
-    return { set, unset };
+    return { set, unset, errors };
   }
 
   async create(
@@ -431,7 +451,8 @@ export class PlacesService {
       throw new ConflictException('Place with this slug already exists');
     }
 
-    const { set } = this.prepareWrite(dto, dest.timezone);
+    const { set, errors } = this.prepareWrite(dto, dest.timezone);
+    await this.checkMasterValues(set, undefined, errors);
     const publishState = opts.publishState || PlacePublishState.DRAFT;
     const now = new Date();
     const created = await this.placeModel.create({
@@ -470,7 +491,8 @@ export class PlacesService {
     const dest = await this.destinationModel.findById(destId).select('timezone').exec();
     if (!dest) throw new NotFoundException('Destination not found');
 
-    const { set, unset } = this.prepareWrite(dto, dest.timezone, existing);
+    const { set, unset, errors } = this.prepareWrite(dto, dest.timezone, existing);
+    await this.checkMasterValues(set, existing, errors);
     const touched = [...Object.keys(set), ...Object.keys(unset)];
 
     const lat = dto.latitude ?? existing.latitude;
@@ -494,6 +516,70 @@ export class PlacesService {
       touched,
     );
     return { place: toAdminPlace(updated!), changes };
+  }
+
+  // ==================== DATA QUALITY (C2) ====================
+
+  /** "Mark as verified": the place's details were checked today. */
+  async verify(id: string, actorId: string) {
+    const updated = await this.placeModel
+      .findByIdAndUpdate(id, { $set: { lastVerifiedAt: new Date(), lastVerifiedBy: actorId } }, { new: true })
+      .exec();
+    if (!updated) throw new NotFoundException('Place not found');
+    return toAdminPlace(updated);
+  }
+
+  async bulkVerify(ids: string[], actorId: string) {
+    const res = await this.placeModel.updateMany(
+      { _id: { $in: ids } },
+      { $set: { lastVerifiedAt: new Date(), lastVerifiedBy: actorId } },
+    );
+    return { matched: ids.length, verified: res.modifiedCount };
+  }
+
+  /** Mongo filter used by the admin list, export and quality summary. */
+  adminFilter(query: ListPlacesQueryDto, extra?: Record<string, any> | null) {
+    const base = this.buildFilter(query, true);
+    const and = [...((base as any).$and || []), ...(extra ? [extra] : [])];
+    return and.length ? { $and: and } : {};
+  }
+
+  /** Every place matching the admin filters (for export), sorted by name. */
+  async findForExport(filter: Record<string, any>, max = 20000): Promise<Record<string, any>[]> {
+    const total = await this.placeModel.countDocuments(filter);
+    if (total > max) {
+      throw new ConflictException(`${total} places match. Narrow the filters to export at most ${max} at a time`);
+    }
+    return (await this.placeModel.find(filter).sort({ name: 1 }).lean().exec()) as Record<string, any>[];
+  }
+
+  /** Counts per missing section, stale verification and the average completeness. */
+  async qualitySummary(filter: Record<string, any>) {
+    const docs = await this.placeModel
+      .find(filter)
+      .select('shortDescription description address media images openingHours.weekly entryFee visitDuration bestTimeToVisit tags facilities tips rules contactInfo bookingUrl website lastVerifiedAt')
+      .lean()
+      .exec();
+    const counts: Record<string, number> = Object.fromEntries(QUALITY_SECTIONS.map((s) => [s, 0]));
+    let unverified = 0;
+    let scoreSum = 0;
+    let complete = 0;
+    const now = Date.now();
+    for (const d of docs) {
+      const c = placeCompleteness(d as any);
+      c.missing.forEach((s) => counts[s]++);
+      scoreSum += c.score;
+      if (!c.missing.length) complete++;
+      if (isStale(d as any, now)) unverified++;
+    }
+    return {
+      total: docs.length,
+      sections: QUALITY_SECTIONS.length,
+      averageScore: docs.length ? Number((scoreSum / docs.length).toFixed(1)) : 0,
+      complete,
+      missing: counts,
+      unverified,
+    };
   }
 
   // ==================== WORKFLOW (C3) ====================
