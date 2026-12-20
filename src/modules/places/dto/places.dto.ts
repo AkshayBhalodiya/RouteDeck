@@ -30,6 +30,9 @@ import {
   WeekDay,
 } from '../../../common/enums';
 
+/** Master data codes (categories, tags, facilities): UPPER_SNAKE_CASE. */
+export const MASTER_CODE = /^[A-Z][A-Z0-9_]{1,49}$/;
+
 export const HH_MM = /^([01]\d|2[0-3]):[0-5]\d$/;
 export const DATE_YMD = /^\d{4}-\d{2}-\d{2}$/;
 
@@ -53,10 +56,11 @@ export class ListPlacesQueryDto extends PaginationQueryDto {
   @IsString()
   destinationId?: string;
 
-  @ApiPropertyOptional({ enum: PlaceCategory })
+  @ApiPropertyOptional({ example: PlaceCategory.BEACH, description: 'A category value from GET /meta/place-enums' })
   @IsOptional()
-  @IsEnum(PlaceCategory)
-  category?: PlaceCategory;
+  @Transform(({ value }) => (typeof value === 'string' ? value.trim().toUpperCase() : value))
+  @Matches(MASTER_CODE, { message: 'category must be a category value from /meta/place-enums' })
+  category?: string;
 
   @ApiPropertyOptional()
   @IsOptional()
@@ -70,8 +74,8 @@ export class ListPlacesQueryDto extends PaginationQueryDto {
   @IsOptional()
   @Transform(toList)
   @IsArray()
-  @IsEnum(PlaceTag, { each: true })
-  tags?: PlaceTag[];
+  @Matches(MASTER_CODE, { each: true, message: 'each tag must be a tag value from /meta/place-enums' })
+  tags?: string[];
 
   @ApiPropertyOptional({ description: 'true = free entry only, false = paid entry only' })
   @IsOptional()
@@ -137,10 +141,11 @@ export class NearbyPlacesQueryDto {
   @Max(500)
   radiusKm?: number = 10;
 
-  @ApiPropertyOptional({ enum: PlaceCategory })
+  @ApiPropertyOptional({ example: PlaceCategory.BEACH })
   @IsOptional()
-  @IsEnum(PlaceCategory)
-  category?: PlaceCategory;
+  @Transform(({ value }) => (typeof value === 'string' ? value.trim().toUpperCase() : value))
+  @Matches(MASTER_CODE, { message: 'category must be a category value from /meta/place-enums' })
+  category?: string;
 }
 
 // ==================== Nested place objects ====================
@@ -372,9 +377,9 @@ export class CreatePlaceDto {
   @IsNotEmpty()
   slug: string;
 
-  @ApiProperty({ enum: PlaceCategory, example: PlaceCategory.BEACH })
-  @IsEnum(PlaceCategory)
-  category: PlaceCategory;
+  @ApiProperty({ example: PlaceCategory.BEACH, description: 'An active category value from GET /meta/place-enums' })
+  @Matches(MASTER_CODE, { message: 'category must be a category value from /meta/place-enums' })
+  category: string;
 
   @ApiPropertyOptional({ example: 'Popular beach in North Goa' })
   @IsOptional()
@@ -455,17 +460,19 @@ export class CreatePlaceDto {
   @Type(() => BestTimeToVisitDto)
   bestTimeToVisit?: BestTimeToVisitDto;
 
-  @ApiPropertyOptional({ enum: PlaceTag, isArray: true })
+  @ApiPropertyOptional({ type: [String], example: [PlaceTag.HISTORY], description: 'Active tag values from GET /meta/place-enums' })
   @IsOptional()
   @IsArray()
-  @IsEnum(PlaceTag, { each: true })
-  tags?: PlaceTag[];
+  @ArrayMaxSize(30)
+  @Matches(MASTER_CODE, { each: true, message: 'each tag must be a tag value from /meta/place-enums' })
+  tags?: string[];
 
-  @ApiPropertyOptional({ enum: PlaceFacility, isArray: true })
+  @ApiPropertyOptional({ type: [String], example: [PlaceFacility.PARKING], description: 'Active facility values from GET /meta/place-enums' })
   @IsOptional()
   @IsArray()
-  @IsEnum(PlaceFacility, { each: true })
-  facilities?: PlaceFacility[];
+  @ArrayMaxSize(30)
+  @Matches(MASTER_CODE, { each: true, message: 'each facility must be a facility value from /meta/place-enums' })
+  facilities?: string[];
 
   @ApiPropertyOptional({ type: [String], example: ['Buy tickets online to skip the queue'] })
   @IsOptional()

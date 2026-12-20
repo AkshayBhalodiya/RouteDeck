@@ -81,6 +81,7 @@ const TAB_TITLES = {
   notifications: 'Notifications & Broadcast',
   ai: 'AI Jobs & Live Integrations',
   audit: 'Audit Logs',
+  masterdata: 'Master Data',
 };
 
 function applyTheme(theme) {
@@ -112,6 +113,7 @@ function switchTab(tabName) {
   if (tabName === 'notifications') loadNotifications();
   if (tabName === 'ai') loadAiJobs();
   if (tabName === 'audit') loadAuditLogs();
+  if (tabName === 'masterdata') loadMasterData();
 }
 
 async function initSession() {
@@ -694,12 +696,23 @@ async function openPlaceModal(place = null) {
     .map((d) => `<option value="${escapeHtml(d.id)}">${escapeHtml(d.name)} (${escapeHtml(d.countryCode)})</option>`)
     .join('');
 
+  // Categories come from Master Data: active ones, plus the place's current one if it was turned off.
+  try {
+    const cats = (await api('/admin/master-data?kind=CATEGORY')).data;
+    $('place-category').innerHTML = cats
+      .filter((c) => c.active || c.value === place?.category)
+      .map((c) => `<option value="${escapeHtml(c.value)}">${escapeHtml(c.icon && !/^[\x00-\x7F]+$/.test(c.icon) ? `${c.icon} ` : '')}${escapeHtml(c.label)}${c.active ? '' : ' (turned off)'}</option>`)
+      .join('');
+  } catch (err) {
+    showToast(err.message, true);
+  }
+
   $('place-modal-title').textContent = place ? 'Edit Place' : 'Add Place';
   $('place-id').value = place?.id || '';
   if (place?.destinationId) $('place-dest').value = place.destinationId;
   $('place-name').value = place?.name || '';
   $('place-slug').value = place?.slug || '';
-  $('place-category').value = place?.category || 'TOURIST_ATTRACTION';
+  $('place-category').value = place?.category || $('place-category').options[0]?.value || '';
   $('place-rating').value = place?.rating ?? 4.5;
   $('place-lat').value = place?.latitude ?? '';
   $('place-lon').value = place?.longitude ?? '';
@@ -1585,3 +1598,141 @@ $('import-form').addEventListener('submit', (e) => {
 $('import-drop').addEventListener('drop', (e) => setImportFile(e.dataTransfer.files[0]));
 
 initSession();
+
+// ==================== MASTER DATA (C4) ====================
+let masterKind = 'CATEGORY';
+let masterCache = [];
+const MASTER_KIND_LABEL = { CATEGORY: 'category', TAG: 'tag', FACILITY: 'facility' };
+
+/** Emoji are shown as-is; anything else is an icon name for the app. */
+function renderMasterIcon(icon) {
+  if (!icon) return '<span style="color:var(--muted)">-</span>';
+  return /^[\x00-\x7F]+$/.test(icon)
+    ? `<span class="master-icon-name">${escapeHtml(icon)}</span>`
+    : `<span class="master-icon">${escapeHtml(icon)}</span>`;
+}
+
+function renderMasterData() {
+  const q = ($('filter-master')?.value || '').toLowerCase();
+  const rows = masterCache.filter((m) => !q || m.label.toLowerCase().includes(q) || m.value.toLowerCase().includes(q));
+  $('master-body').innerHTML = rows.length
+    ? rows
+        .map(
+          (m) => `
+      <tr class="${m.active ? '' : 'row-inactive'}">
+        <td>${m.sortOrder}</td>
+        <td>${renderMasterIcon(m.icon)}</td>
+        <td><strong>${escapeHtml(m.label)}</strong></td>
+        <td><code>${escapeHtml(m.value)}</code></td>
+        <td>${m.usageCount ? `${m.usageCount} place${m.usageCount === 1 ? '' : 's'}` : '<span style="color:var(--muted)">none</span>'}</td>
+        <td><label class="switch" title="${m.active ? 'Turn off' : 'Turn on'}"><input type="checkbox" data-master-toggle="${escapeHtml(m.id)}" ${m.active ? 'checked' : ''} aria-label="${escapeHtml(m.label)} active" /><span></span></label></td>
+        <td class="actions-cell">
+          <button class="btn btn-secondary btn-sm" data-master-edit="${escapeHtml(m.id)}">Edit</button>
+          <button class="btn btn-danger btn-sm" data-master-del="${escapeHtml(m.id)}" ${m.usageCount ? 'disabled title="In use: turn it off instead"' : ''}>Delete</button>
+        </td>
+      </tr>`,
+        )
+        .join('')
+    : '<tr><td colspan="7" class="empty-state">Nothing here yet.</td></tr>';
+}
+
+async function loadMasterData() {
+  document.querySelectorAll('[data-master-kind]').forEach((b) => b.classList.toggle('active', b.dataset.masterKind === masterKind));
+  try {
+    const res = await api(`/admin/master-data?kind=${masterKind}&withUsage=true`);
+    masterCache = res.data;
+    renderMasterData();
+  } catch (err) {
+    showToast(err.message, true);
+  }
+}
+
+function openMasterModal(item = null) {
+  const kindName = MASTER_KIND_LABEL[masterKind];
+  $('master-modal-title').textContent = item ? `Edit ${kindName}` : `Add ${kindName}`;
+  $('master-id').value = item?.id || '';
+  $('master-kind').value = item?.kind || masterKind;
+  $('master-label').value = item?.label || '';
+  $('master-value').value = item?.value || '';
+  $('master-value').disabled = !!item;
+  $('master-value-hint').textContent = item
+    ? 'The code is stored on places, so it cannot be changed.'
+    : 'Stored on places and sent to the app. Made from the label if empty. It cannot be changed later.';
+  $('master-icon').value = item?.icon || '';
+  $('master-order').value = item ? item.sortOrder : '';
+  $('master-active').checked = item ? item.active : true;
+  $('master-modal').classList.remove('hidden');
+  $('master-label').focus();
+}
+
+document.querySelectorAll('[data-master-kind]').forEach((btn) =>
+  btn.addEventListener('click', () => {
+    masterKind = btn.dataset.masterKind;
+    $('filter-master').value = '';
+    loadMasterData();
+  }),
+);
+$('filter-master').addEventListener('input', renderMasterData);
+$('add-master-btn').addEventListener('click', () => openMasterModal());
+$('close-master-modal').addEventListener('click', () => $('master-modal').classList.add('hidden'));
+$('master-value').addEventListener('input', (e) => {
+  e.target.value = e.target.value.toUpperCase().replace(/[^A-Z0-9_]/g, '_');
+});
+
+$('master-form').addEventListener('submit', async (e) => {
+  e.preventDefault();
+  const id = $('master-id').value;
+  const order = $('master-order').value;
+  const body = {
+    label: $('master-label').value.trim(),
+    icon: $('master-icon').value.trim(),
+    active: $('master-active').checked,
+    ...(order !== '' ? { sortOrder: Number(order) } : {}),
+  };
+  try {
+    if (id) {
+      await api(`/admin/master-data/${id}`, { method: 'PUT', body: JSON.stringify(body) });
+      showToast('Saved');
+    } else {
+      const value = $('master-value').value.trim();
+      await api('/admin/master-data', {
+        method: 'POST',
+        body: JSON.stringify({ ...body, kind: $('master-kind').value, ...(value ? { value } : {}), ...(body.icon ? {} : { icon: undefined }) }),
+      });
+      showToast('Added');
+    }
+    $('master-modal').classList.add('hidden');
+    loadMasterData();
+  } catch (err) {
+    showToast(err.message, true);
+  }
+});
+
+$('master-body').addEventListener('change', async (e) => {
+  const id = e.target.dataset?.masterToggle;
+  if (!id) return;
+  try {
+    await api(`/admin/master-data/${id}`, { method: 'PUT', body: JSON.stringify({ active: e.target.checked }) });
+    showToast(e.target.checked ? 'Turned on' : 'Turned off. Places that already use it keep it');
+  } catch (err) {
+    showToast(err.message, true);
+  }
+  loadMasterData();
+});
+
+$('master-body').addEventListener('click', async (e) => {
+  const btn = e.target.closest('button');
+  if (!btn) return;
+  const item = masterCache.find((m) => m.id === (btn.dataset.masterEdit || btn.dataset.masterDel));
+  if (!item) return;
+  if (btn.dataset.masterEdit) openMasterModal(item);
+  if (btn.dataset.masterDel && confirm(`Delete "${item.label}"? This cannot be undone.`)) {
+    try {
+      await api(`/admin/master-data/${item.id}`, { method: 'DELETE' });
+      showToast('Deleted');
+      loadMasterData();
+    } catch (err) {
+      showToast(err.message, true);
+    }
+  }
+});

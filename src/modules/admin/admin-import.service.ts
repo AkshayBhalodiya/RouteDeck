@@ -9,11 +9,8 @@ import {
   EntityStatus,
   InvitationStatus,
   ItineraryItemType,
-  PlaceCategory,
-  PlaceFacility,
   PlacePublishState,
   PlaceStatus,
-  PlaceTag,
   TripRole,
   TripStatus,
 } from '../../common/enums';
@@ -39,6 +36,8 @@ import { User, UserDocument } from '../../database/schemas/user.schema';
 import { CreateDestinationDto } from '../destinations/dto/destinations.dto';
 import { CreatePlaceDto } from '../places/dto/places.dto';
 import { PlacesService } from '../places/places.service';
+import { MasterDataKind } from '../../database/schemas/master-data.schema';
+import { MasterDataService } from '../master-data/master-data.service';
 
 export type ImportEntity = 'destinations' | 'places' | 'trips' | 'itineraries';
 
@@ -335,6 +334,7 @@ export class AdminImportService {
     @InjectModel(ItineraryItem.name)
     private readonly itemModel: Model<ItineraryItemDocument>,
     private readonly placesService: PlacesService,
+    private readonly masterData: MasterDataService,
   ) {}
 
   // ==================== TEMPLATES ====================
@@ -382,7 +382,7 @@ export class AdminImportService {
       { header: 'Notes', key: 'note', width: 90 },
     ];
     help.getRow(1).font = { bold: true };
-    this.helpRows(entity).forEach((r) => help.addRow(r));
+    (await this.helpRows(entity)).forEach((r) => help.addRow(r));
 
     const buffer = Buffer.from(await wb.xlsx.writeBuffer());
     return {
@@ -393,7 +393,7 @@ export class AdminImportService {
     };
   }
 
-  private helpRows(entity: ImportEntity): { col: string; note: string }[] {
+  private async helpRows(entity: ImportEntity): Promise<{ col: string; note: string }[]> {
     if (entity === 'destinations') {
       return [
         { col: 'name', note: 'Required.' },
@@ -410,18 +410,23 @@ export class AdminImportService {
       ];
     }
     if (entity === 'places') {
+      const [categories, tags, facilities] = await Promise.all([
+        this.masterData.activeValues(MasterDataKind.CATEGORY),
+        this.masterData.activeValues(MasterDataKind.TAG),
+        this.masterData.activeValues(MasterDataKind.FACILITY),
+      ]);
       return [
         { col: 'name', note: 'Required.' },
         { col: 'slug', note: 'Optional. Generated from name when empty. Must be unique.' },
         { col: 'destinationSlug / destinationId', note: 'Required (one of). The destination this place belongs to.' },
-        { col: 'category', note: `Required. One of: ${Object.values(PlaceCategory).join(', ')}` },
+        { col: 'category', note: `Required. One of: ${categories.join(', ')}` },
         { col: 'latitude / longitude', note: 'Required numbers.' },
         { col: 'images', note: 'Optional. Multiple URLs separated by | or ;' },
         { col: 'rating', note: 'Optional. 0 to 5.' },
         { col: 'reviewCount', note: 'Optional whole number.' },
         { col: 'shortDescription', note: 'Optional. One line, up to 200 characters.' },
-        { col: 'tags', note: `Optional. Separate with |. One of: ${Object.values(PlaceTag).join(', ')}` },
-        { col: 'facilities', note: `Optional. Separate with |. One of: ${Object.values(PlaceFacility).join(', ')}` },
+        { col: 'tags', note: `Optional. Separate with |. One of: ${tags.join(', ')}` },
+        { col: 'facilities', note: `Optional. Separate with |. One of: ${facilities.join(', ')}` },
         { col: 'tips / rules', note: 'Optional. Separate items with |' },
         { col: 'isFree', note: 'Optional. TRUE/FALSE. Detailed prices can be added in the admin API.' },
         { col: 'minVisitMinutes / maxVisitMinutes', note: 'Optional. Typical visit length in minutes.' },
@@ -872,7 +877,7 @@ export class AdminImportService {
           destinationId: dest.id,
           name: label,
           slug,
-          category: this.enumVal(r.category, PlaceCategory, 'category'),
+          category: this.code(r.category),
           description: this.str(r.description),
           address: this.str(r.address),
           latitude: this.num(r.latitude, 'latitude'),
@@ -883,8 +888,8 @@ export class AdminImportService {
           rating: this.num(r.rating, 'rating'),
           reviewCount: this.num(r.reviewCount, 'reviewCount'),
           shortDescription: this.str(r.shortDescription),
-          tags: this.enumList(r.tags, PlaceTag, 'tags'),
-          facilities: this.enumList(r.facilities, PlaceFacility, 'facilities'),
+          tags: this.list(r.tags)?.map((t) => this.code(t)!),
+          facilities: this.list(r.facilities)?.map((f) => this.code(f)!),
           tips: this.list(r.tips),
           rules: this.list(r.rules),
           entryFee: (() => {
@@ -923,6 +928,14 @@ export class AdminImportService {
         const dto = plainToInstance(CreatePlaceDto, payload);
         const errors = await validate(dto, { whitelist: true, forbidNonWhitelisted: true });
         if (errors.length) throw new Error(this.flattenErrors(errors).join('; '));
+        const masterErrors = (
+          await Promise.all([
+            this.masterData.check(MasterDataKind.CATEGORY, payload.category ? [payload.category] : []),
+            this.masterData.check(MasterDataKind.TAG, payload.tags || []),
+            this.masterData.check(MasterDataKind.FACILITY, payload.facilities || []),
+          ])
+        ).filter(Boolean);
+        if (masterErrors.length) throw new Error(masterErrors.join('; '));
 
         if (seenSlugs.has(slug)) {
           results.push({ row: rowNum, status: 'skipped', label, message: `duplicate slug "${slug}" earlier in file` });
@@ -1243,13 +1256,10 @@ export class AdminImportService {
     return items.length ? items : undefined;
   }
 
-  private enumList<T extends Record<string, string>>(
-    v: CellValue | undefined,
-    e: T,
-    field: string,
-  ): T[keyof T][] | undefined {
-    const items = this.list(v);
-    return items?.map((item) => this.enumVal(item, e, field)!);
+  /** Master data code: "Water sports" / "water-sports" -> WATER_SPORTS. */
+  private code(v: CellValue | undefined): string | undefined {
+    const s = this.str(v);
+    return s ? s.toUpperCase().replace(/[\s-]+/g, '_') : undefined;
   }
 
   private errMsg(err: any): string {

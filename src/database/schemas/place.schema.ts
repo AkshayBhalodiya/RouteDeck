@@ -21,13 +21,13 @@ export class Place {
   @Prop({ type: String, required: true, unique: true, lowercase: true, trim: true })
   slug: string;
 
+  /** A CATEGORY value from the master data screens (built-in values are the PlaceCategory enum). */
   @Prop({
     type: String,
-    enum: PlaceCategory,
     required: true,
     index: true,
   })
-  category: PlaceCategory;
+  category: PlaceCategory | string;
 
   @Prop({ type: String, default: '' })
   description: string;

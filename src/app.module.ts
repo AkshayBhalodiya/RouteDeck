@@ -23,6 +23,7 @@ import { HealthModule } from './modules/health/health.module';
 import { HotelsModule } from './modules/hotels/hotels.module';
 import { ItineraryModule } from './modules/itinerary/itinerary.module';
 import { MapsModule } from './modules/maps/maps.module';
+import { MasterDataModule } from './modules/master-data/master-data.module';
 import { MetaModule } from './modules/meta/meta.module';
 import { NotificationsModule } from './modules/notifications/notifications.module';
 import { PlacesModule } from './modules/places/places.module';
@@ -56,6 +57,7 @@ import { WeatherModule } from './modules/weather/weather.module';
       },
     ]),
     DatabaseModule,
+    MasterDataModule,
     IntegrationsModule,
     NotificationsModule,
     HealthModule,
