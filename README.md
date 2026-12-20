@@ -155,6 +155,24 @@ import columns, so they can be edited and imported back. Places exports add read
 - If any row of a place has an error, that place is left unchanged. Imports go through the same validation and audit
   trail as the editor. `?dryRun=true` validates without saving.
 
+## User reports queue
+
+The admin console's **User reports** screen (Admin, Editor) lists the reports app users send with
+`POST /api/v1/places/:id/reports`. It shows Open, Resolved, Dismissed or All, and can be filtered by type with a count for each.
+For each report you can:
+- **Open place**: opens it in the place editor.
+- **Fix**: opens the editor on the matching tab, with the report shown above the form. After you save, the editor offers
+  to resolve the report.
+- **Resolve** or **Dismiss**, with an optional staff note, or **Reopen** a closed report.
+
+API:
+- `GET /api/v1/admin/place-reports?status=&type=&placeId=` adds `placeSlug`, `placeStatus`, `reporterEmail` and
+  `resolvedByEmail` to each report.
+- `GET /api/v1/admin/place-reports/summary?status=OPEN` returns `{ byStatus, byType }` counts.
+- `PATCH /api/v1/admin/place-reports/:id { status, adminNote }` now records `resolvedBy` and writes an audit entry
+  against the place (`PLACE_REPORT_RESOLVED`, `PLACE_REPORT_DISMISSED`, `PLACE_REPORT_REOPENED`), so it shows in the
+  place's history.
+
 ## Place details
 
 `GET /api/v1/places/:id` returns the place plus these optional sections. **A section that has no data is left out of the

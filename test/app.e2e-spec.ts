@@ -1363,6 +1363,80 @@ describe('RouteDeck Backend End-to-End Tests (MongoDB)', () => {
     });
   });
 
+  describe('11. User reports queue (C5)', () => {
+    it('Editors see counts by type, filter the queue, resolve and reopen; each step is audited on the place', async () => {
+      const summary = () =>
+        request(app.getHttpServer())
+          .get('/api/v1/admin/place-reports/summary')
+          .set('Authorization', `Bearer ${editorToken}`)
+          .expect(200)
+          .then((r) => r.body.data);
+      const before = await summary();
+      expect(Object.keys(before.byType)).toEqual(['WRONG_HOURS', 'WRONG_PRICE', 'CLOSED', 'WRONG_LOCATION', 'OTHER']);
+
+      const created = await request(app.getHttpServer())
+        .post(`/api/v1/places/${placeId}/reports`)
+        .set('Authorization', `Bearer ${friendToken}`)
+        .send({ type: 'WRONG_PRICE', message: 'Entry is 50 now' })
+        .expect(201);
+      const reportId = created.body.data.id;
+      const after = await summary();
+      expect(after.byType.WRONG_PRICE).toBe(before.byType.WRONG_PRICE + 1);
+      expect(after.byStatus.OPEN).toBe(before.byStatus.OPEN + 1);
+
+      const list = await request(app.getHttpServer())
+        .get('/api/v1/admin/place-reports?status=OPEN&type=WRONG_PRICE')
+        .set('Authorization', `Bearer ${editorToken}`)
+        .expect(200);
+      const row = list.body.data.find((r: any) => r.id === reportId);
+      expect(row).toMatchObject({ placeId, placeSlug: `e2e-baga-${runId}`, reporterEmail: friendEmail, status: 'OPEN' });
+      list.body.data.forEach((r: any) => expect(r.type).toBe('WRONG_PRICE'));
+
+      const resolved = await request(app.getHttpServer())
+        .patch(`/api/v1/admin/place-reports/${reportId}`)
+        .set('Authorization', `Bearer ${editorToken}`)
+        .send({ status: 'RESOLVED', adminNote: 'Price updated' })
+        .expect(200);
+      expect(resolved.body.data).toMatchObject({ status: 'RESOLVED', adminNote: 'Price updated' });
+      expect(resolved.body.data.resolvedBy).toBeTruthy();
+
+      const closedList = await request(app.getHttpServer())
+        .get('/api/v1/admin/place-reports?status=RESOLVED')
+        .set('Authorization', `Bearer ${editorToken}`)
+        .expect(200);
+      expect(closedList.body.data.find((r: any) => r.id === reportId).resolvedByEmail).toBe(editorEmail);
+
+      const reopened = await request(app.getHttpServer())
+        .patch(`/api/v1/admin/place-reports/${reportId}`)
+        .set('Authorization', `Bearer ${editorToken}`)
+        .send({ status: 'OPEN' })
+        .expect(200);
+      expect(reopened.body.data).toMatchObject({ status: 'OPEN', resolvedAt: null, resolvedBy: null });
+      await request(app.getHttpServer())
+        .patch(`/api/v1/admin/place-reports/${reportId}`)
+        .set('Authorization', `Bearer ${editorToken}`)
+        .send({ status: 'DISMISSED' })
+        .expect(200);
+
+      const history = await request(app.getHttpServer())
+        .get(`/api/v1/admin/places/${placeId}/history`)
+        .set('Authorization', `Bearer ${adminToken}`)
+        .expect(200);
+      const actions = history.body.data.map((l: any) => l.action);
+      expect(actions).toEqual(expect.arrayContaining(['PLACE_REPORT_RESOLVED', 'PLACE_REPORT_REOPENED', 'PLACE_REPORT_DISMISSED']));
+
+      await request(app.getHttpServer())
+        .get('/api/v1/admin/place-reports/summary')
+        .set('Authorization', `Bearer ${userToken}`)
+        .expect(403);
+      await request(app.getHttpServer())
+        .patch(`/api/v1/admin/place-reports/${reportId}`)
+        .set('Authorization', `Bearer ${editorToken}`)
+        .send({ status: 'FIXED' })
+        .expect(400);
+    });
+  });
+
   describe('5. AI Planner, Travel Integrations & Account Lifecycle', () => {
     it('AI Planner: generate (202), poll job, modify, and save', async () => {
       const genRes = await request(app.getHttpServer())

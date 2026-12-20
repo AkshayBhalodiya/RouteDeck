@@ -1294,3 +1294,19 @@ body.is-editor [data-admin-only] { display: none !important; }
 #places-body .actions-cell { min-width: 190px; }
 #places-body .name-with-thumb { min-width: 170px; }
 .verified-ok { white-space: nowrap; }
+
+/* ===== User reports queue (Part C5) ===== */
+.nav-count { margin-left: auto; background: var(--danger); color: #fff; border-radius: 999px; font-size: 11px; font-weight: 700; padding: 1px 7px; line-height: 16px; }
+.icon-rose { background: var(--danger-soft); color: var(--danger); }
+.stat-card-link { cursor: pointer; }
+.stat-card-link:hover { border-color: var(--primary); }
+.report-message { max-width: 320px; white-space: pre-wrap; word-break: break-word; font-size: 13px; }
+.report-meta { display: block; color: var(--muted); font-size: 11px; margin-top: 4px; }
+.badge-report { background: var(--surface-2); color: var(--text); border: 1px solid var(--border); }
+.badge-report-wrong_hours, .badge-report-wrong_price { background: var(--warning-soft); color: var(--warning); border-color: transparent; }
+.badge-report-closed { background: var(--danger-soft); color: var(--danger); border-color: transparent; }
+.badge-report-wrong_location { background: var(--info-soft); color: var(--info); border-color: transparent; }
+.report-summary { background: var(--surface-2); border: 1px solid var(--border); border-radius: 10px; padding: 10px 12px; margin-bottom: 12px; font-size: 14px; }
+.report-summary p { margin: 6px 0 0; color: var(--muted); white-space: pre-wrap; }
+.pe-report-note { background: var(--danger-soft); color: var(--text); padding: 8px 24px; font-size: 13px; }
+.pe-report-meta { display: block; color: var(--muted); font-size: 12px; margin-top: 2px; }

@@ -36,6 +36,13 @@ export class ListPlaceReportsQueryDto extends PaginationQueryDto {
   placeId?: string;
 }
 
+export class PlaceReportsSummaryQueryDto {
+  @ApiPropertyOptional({ enum: PlaceReportStatus, default: PlaceReportStatus.OPEN, description: 'Count reports by type in this status' })
+  @IsOptional()
+  @IsEnum(PlaceReportStatus)
+  status?: PlaceReportStatus;
+}
+
 export class UpdatePlaceReportDto {
   @ApiProperty({ enum: [PlaceReportStatus.OPEN, PlaceReportStatus.RESOLVED, PlaceReportStatus.DISMISSED] })
   @IsIn(Object.values(PlaceReportStatus))

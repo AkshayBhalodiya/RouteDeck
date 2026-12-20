@@ -81,6 +81,7 @@ const TAB_TITLES = {
   ai: 'AI Jobs & Live Integrations',
   audit: 'Audit Logs',
   masterdata: 'Master Data',
+  reports: 'User Reports',
 };
 
 function applyTheme(theme) {
@@ -113,6 +114,7 @@ function switchTab(tabName) {
   if (tabName === 'ai') loadAiJobs();
   if (tabName === 'audit') loadAuditLogs();
   if (tabName === 'masterdata') loadMasterData();
+  if (tabName === 'reports') loadReports();
 }
 
 async function initSession() {
@@ -154,6 +156,7 @@ async function loadDashboard() {
     $('stat-notifications').textContent = dash.data.notificationsCount ?? 0;
     $('stat-places-review').textContent = dash.data.placesInReviewCount ?? 0;
     $('stat-places-draft').textContent = dash.data.placesDraftCount ?? 0;
+    loadReportCounts();
 
     $('dashboard-audit-body').innerHTML = logs.data.length
       ? logs.data
@@ -1853,4 +1856,193 @@ $('master-body').addEventListener('click', async (e) => {
       showToast(err.message, true);
     }
   }
+});
+
+
+// ==================== USER REPORTS QUEUE (C5) ====================
+const REPORT_TYPES = {
+  WRONG_HOURS: { label: 'Wrong hours', tab: 'hours' },
+  WRONG_PRICE: { label: 'Wrong price', tab: 'fee' },
+  CLOSED: { label: 'Closed', tab: 'basic' },
+  WRONG_LOCATION: { label: 'Wrong location', tab: 'location' },
+  OTHER: { label: 'Other', tab: 'basic' },
+};
+const REPORT_STATUS_BADGE = {
+  OPEN: ['badge-warning', 'Open'],
+  RESOLVED: ['badge-success', 'Resolved'],
+  DISMISSED: ['badge-secondary', 'Dismissed'],
+};
+const reportsQuery = { page: 1, limit: 30, status: 'OPEN', type: '' };
+let reportsCache = [];
+let reportsSummary = null;
+const reportClose = { report: null, status: '' };
+
+/** Open count for the sidebar badge and the dashboard card. */
+async function loadReportCounts() {
+  try {
+    const res = await api(`/admin/place-reports/summary?status=${reportsQuery.status || 'OPEN'}`);
+    reportsSummary = res.data;
+    const open = res.data.byStatus.OPEN || 0;
+    const badge = $('nav-reports-count');
+    badge.textContent = open > 99 ? '99+' : String(open);
+    badge.classList.toggle('hidden', open === 0);
+    if ($('stat-reports-open')) $('stat-reports-open').textContent = open;
+    renderReportTypeFilter();
+  } catch (err) {
+    /* counts are a nice-to-have; the list shows its own errors */
+  }
+}
+
+function renderReportTypeFilter() {
+  const el = $('reports-type-filter');
+  if (!el || !reportsSummary) return;
+  const counts = reportsQuery.status ? reportsSummary.byType : null;
+  const chip = (type, label) => {
+    const active = reportsQuery.type === type;
+    const n = counts ? (type ? counts[type] ?? 0 : Object.values(counts).reduce((a, b) => a + b, 0)) : null;
+    return `<button type="button" class="quality-chip ${active ? 'active' : ''}" data-report-type="${type}" aria-pressed="${active}">
+      ${escapeHtml(label)}${n === null ? '' : ` <span class="quality-count">${n}</span>`}</button>`;
+  };
+  el.innerHTML = chip('', 'All types') + Object.entries(REPORT_TYPES).map(([t, cfg]) => chip(t, cfg.label)).join('');
+}
+
+function renderReports() {
+  const rows = reportsCache;
+  $('reports-body').innerHTML = rows.length
+    ? rows
+        .map((r) => {
+          const type = REPORT_TYPES[r.type] || { label: r.type };
+          const [cls, label] = REPORT_STATUS_BADGE[r.status] || ['badge-secondary', r.status];
+          const id = escapeHtml(r.id);
+          const placeGone = !r.placeName;
+          const closedInfo = r.status !== 'OPEN'
+            ? `<small class="report-meta">${escapeHtml(r.resolvedByEmail || '')}${r.resolvedAt ? ` · ${escapeHtml(new Date(r.resolvedAt).toLocaleDateString())}` : ''}</small>${r.adminNote ? `<small class="workflow-note" title="Staff note">${escapeHtml(r.adminNote)}</small>` : ''}`
+            : '';
+          const actions = [];
+          if (!placeGone) {
+            actions.push(`<button class="btn btn-secondary btn-sm" data-report-open="${id}" title="Open the place in the editor">Open place</button>`);
+            if (r.status === 'OPEN') actions.push(`<button class="btn btn-primary btn-sm" data-report-fix="${id}" title="Open the editor on the ${escapeHtml(type.label.toLowerCase())} section">Fix</button>`);
+          }
+          if (r.status === 'OPEN') {
+            actions.push(`<button class="btn btn-secondary btn-sm" data-report-resolve="${id}">Resolve</button>`);
+            actions.push(`<button class="btn btn-secondary btn-sm" data-report-dismiss="${id}">Dismiss</button>`);
+          } else {
+            actions.push(`<button class="btn btn-secondary btn-sm" data-report-reopen="${id}">Reopen</button>`);
+          }
+          return `<tr>
+            <td style="white-space:nowrap">${escapeHtml(new Date(r.createdAt).toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' }))}</td>
+            <td>${placeGone ? '<span style="color:var(--muted)">Place deleted</span>' : `<strong>${escapeHtml(r.placeName)}</strong><br/><small style="color:var(--muted)">${escapeHtml(r.placeSlug || '')}${r.placeStatus && r.placeStatus !== 'ACTIVE' ? ` · ${escapeHtml(r.placeStatus)}` : ''}</small>`}</td>
+            <td><span class="badge badge-report badge-report-${escapeHtml(r.type.toLowerCase())}">${escapeHtml(type.label)}</span></td>
+            <td class="report-message">${r.message ? escapeHtml(r.message) : '<span style="color:var(--muted)">No message</span>'}</td>
+            <td>${escapeHtml(r.reporterEmail || 'Deleted user')}</td>
+            <td><span class="badge ${cls}">${label}</span>${closedInfo}</td>
+            <td class="actions-cell">${actions.join('')}</td>
+          </tr>`;
+        })
+        .join('')
+    : `<tr><td colspan="7" class="empty-state">${reportsQuery.status === 'OPEN' ? 'No open reports. Nice work.' : 'No reports found.'}</td></tr>`;
+  renderPager('reports-pager', reportsMeta, (page) => {
+    reportsQuery.page = page;
+    loadReports();
+  });
+}
+
+let reportsMeta = null;
+let reportsLoadSeq = 0;
+async function loadReports() {
+  const seq = ++reportsLoadSeq;
+  const params = new URLSearchParams({ page: reportsQuery.page, limit: reportsQuery.limit });
+  if (reportsQuery.status) params.set('status', reportsQuery.status);
+  if (reportsQuery.type) params.set('type', reportsQuery.type);
+  loadReportCounts();
+  try {
+    const res = await api(`/admin/place-reports?${params}`);
+    if (seq !== reportsLoadSeq) return;
+    reportsCache = res.data;
+    reportsMeta = res.meta;
+    renderReports();
+  } catch (err) {
+    showToast(err.message, true);
+  }
+}
+
+function openReportCloseModal(report, status) {
+  reportClose.report = report;
+  reportClose.status = status;
+  const resolving = status === 'RESOLVED';
+  $('report-close-title').textContent = resolving ? 'Resolve report' : 'Dismiss report';
+  $('report-close-submit').textContent = resolving ? 'Resolve' : 'Dismiss';
+  $('report-close-note').value = '';
+  $('report-close-note').placeholder = resolving ? 'What was fixed' : 'Why nothing needed fixing';
+  $('report-close-summary').innerHTML = `
+    <strong>${escapeHtml(report.placeName || 'Deleted place')}</strong> · ${escapeHtml(REPORT_TYPES[report.type]?.label || report.type)}
+    ${report.message ? `<p>${escapeHtml(report.message)}</p>` : ''}`;
+  $('report-close-modal').classList.remove('hidden');
+  $('report-close-note').focus();
+}
+
+async function setReportStatus(id, status, adminNote) {
+  const body = { status };
+  if (adminNote !== undefined) body.adminNote = adminNote;
+  await api(`/admin/place-reports/${id}`, { method: 'PATCH', body: JSON.stringify(body) });
+  const labels = { RESOLVED: 'Report resolved', DISMISSED: 'Report dismissed', OPEN: 'Report reopened' };
+  showToast(labels[status]);
+  loadReports();
+}
+
+$('reports-status-switch').addEventListener('click', (e) => {
+  const btn = e.target.closest('[data-report-status]');
+  if (!btn) return;
+  reportsQuery.status = btn.dataset.reportStatus;
+  reportsQuery.page = 1;
+  document.querySelectorAll('[data-report-status]').forEach((b) => b.classList.toggle('active', b === btn));
+  loadReports();
+});
+
+$('reports-type-filter').addEventListener('click', (e) => {
+  const btn = e.target.closest('[data-report-type]');
+  if (!btn) return;
+  reportsQuery.type = btn.dataset.reportType;
+  reportsQuery.page = 1;
+  renderReportTypeFilter();
+  loadReports();
+});
+
+$('reports-body').addEventListener('click', async (e) => {
+  const btn = e.target.closest('button');
+  if (!btn) return;
+  const ds = btn.dataset;
+  const report = reportsCache.find((r) => r.id === (ds.reportOpen || ds.reportFix || ds.reportResolve || ds.reportDismiss || ds.reportReopen));
+  if (!report) return;
+  try {
+    if (ds.reportOpen) openPlaceModal(report.placeId);
+    if (ds.reportFix) openPlaceModal(report.placeId, { tab: REPORT_TYPES[report.type]?.tab || 'basic', report });
+    if (ds.reportResolve) openReportCloseModal(report, 'RESOLVED');
+    if (ds.reportDismiss) openReportCloseModal(report, 'DISMISSED');
+    if (ds.reportReopen) await setReportStatus(report.id, 'OPEN');
+  } catch (err) {
+    showToast(err.message, true);
+  }
+});
+
+$('close-report-close-modal').addEventListener('click', () => $('report-close-modal').classList.add('hidden'));
+$('report-close-form').addEventListener('submit', async (e) => {
+  e.preventDefault();
+  const { report, status } = reportClose;
+  if (!report) return;
+  const btn = $('report-close-submit');
+  btn.disabled = true;
+  try {
+    await setReportStatus(report.id, status, $('report-close-note').value.trim() || undefined);
+    $('report-close-modal').classList.add('hidden');
+  } catch (err) {
+    showToast(err.message, true);
+  } finally {
+    btn.disabled = false;
+  }
+});
+
+document.addEventListener('click', (e) => {
+  const card = e.target.closest('[data-goto-tab]');
+  if (card) switchTab(card.dataset.gotoTab);
 });

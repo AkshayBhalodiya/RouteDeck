@@ -15,6 +15,8 @@ import {
   PlaceReportDocument,
 } from '../../database/schemas/place-report.schema';
 import { Place, PlaceDocument } from '../../database/schemas/place.schema';
+import { User, UserDocument } from '../../database/schemas/user.schema';
+import { AuditService } from '../admin/audit.service';
 import {
   CreatePlaceReportDto,
   ListPlaceReportsQueryDto,
@@ -34,6 +36,9 @@ export class PlaceReportsService {
     private readonly reportModel: Model<PlaceReportDocument>,
     @InjectModel(Place.name)
     private readonly placeModel: Model<PlaceDocument>,
+    @InjectModel(User.name)
+    private readonly userModel: Model<UserDocument>,
+    private readonly auditService: AuditService,
   ) {}
 
   async create(userId: string, placeId: string, dto: CreatePlaceReportDto) {
@@ -109,28 +114,71 @@ export class PlaceReportsService {
       this.reportModel.countDocuments(filter),
     ]);
     const placeIds = [...new Set(reports.map((r) => r.placeId))];
-    const places = await this.placeModel.find({ _id: { $in: placeIds } }).select('name').exec();
-    const names = new Map(places.map((p) => [p._id, p.name]));
-    const data = reports.map((r) => ({
-      ...(r.toJSON() as any),
-      placeName: names.get(r.placeId) ?? null,
-    }));
+    const userIds = [...new Set(reports.flatMap((r) => [r.userId, r.resolvedBy]).filter(Boolean))] as string[];
+    const [places, users] = await Promise.all([
+      this.placeModel.find({ _id: { $in: placeIds } }).select('name slug status').lean().exec(),
+      this.userModel.find({ _id: { $in: userIds } }).select('email').lean().exec(),
+    ]);
+    const placeById = new Map(places.map((p: any) => [p._id, p]));
+    const emails = new Map(users.map((u: any) => [u._id, u.email]));
+    const data = reports.map((r) => {
+      const place: any = placeById.get(r.placeId);
+      return {
+        ...(r.toJSON() as any),
+        placeName: place?.name ?? null,
+        placeSlug: place?.slug ?? null,
+        placeStatus: place?.status ?? null,
+        reporterEmail: emails.get(r.userId) ?? null,
+        resolvedByEmail: r.resolvedBy ? emails.get(r.resolvedBy) ?? null : null,
+      };
+    });
     return { data, meta: buildPaginationMeta(page, limit, total) };
   }
 
-  async update(reportId: string, dto: UpdatePlaceReportDto) {
+  /** Counts for the queue's filters: reports per status, and per type within one status (OPEN by default). */
+  async summary(status: PlaceReportStatus = PlaceReportStatus.OPEN) {
+    const [byStatus, byType] = await Promise.all([
+      this.reportModel.aggregate([{ $group: { _id: '$status', n: { $sum: 1 } } }]),
+      this.reportModel.aggregate([{ $match: { status } }, { $group: { _id: '$type', n: { $sum: 1 } } }]),
+    ]);
+    const statuses = Object.fromEntries(Object.values(PlaceReportStatus).map((s) => [s, 0]));
+    byStatus.forEach((x) => (statuses[x._id] = x.n));
+    const types = Object.fromEntries(Object.values(PlaceReportType).map((t) => [t, 0]));
+    byType.forEach((x) => (types[x._id] = x.n));
+    return { status, byStatus: statuses, byType: types };
+  }
+
+  async update(reportId: string, dto: UpdatePlaceReportDto, actorId?: string) {
+    const before = await this.reportModel.findById(reportId).lean().exec();
+    if (!before) throw new NotFoundException('Report not found');
+    const reopening = dto.status === PlaceReportStatus.OPEN;
     const report = await this.reportModel
       .findByIdAndUpdate(
         reportId,
         {
           status: dto.status,
           ...(dto.adminNote !== undefined ? { adminNote: dto.adminNote } : {}),
-          resolvedAt: dto.status === PlaceReportStatus.OPEN ? null : new Date(),
+          resolvedAt: reopening ? null : new Date(),
+          resolvedBy: reopening ? null : actorId ?? null,
         },
         { new: true },
       )
       .exec();
     if (!report) throw new NotFoundException('Report not found');
+    if (actorId) {
+      // Logged against the place, so it shows in the place's history next to the fix.
+      const place = await this.placeModel.findById(report.placeId).select('name').lean().exec();
+      const action = reopening ? 'PLACE_REPORT_REOPENED' : `PLACE_REPORT_${dto.status}`;
+      await this.auditService.log({
+        actorId,
+        action,
+        targetType: 'PLACE',
+        targetId: report.placeId,
+        targetLabel: (place as any)?.name,
+        details: { reportId, type: report.type, message: report.message, adminNote: report.adminNote },
+        changes: [{ field: 'report.status', from: before.status, to: report.status }],
+      });
+    }
     return report.toJSON();
   }
 }
