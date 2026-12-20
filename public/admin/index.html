@@ -429,43 +429,30 @@
   </div>
 
   <div id="place-modal" class="modal-backdrop hidden">
-    <div class="modal">
-      <div class="modal-header">
-        <h3 id="place-modal-title">Add Place</h3>
-        <button id="close-place-modal" class="btn btn-secondary btn-sm">Close</button>
+    <div class="modal pe-modal" role="dialog" aria-modal="true" aria-labelledby="place-modal-title">
+      <div class="pe-header">
+        <div>
+          <h3 id="place-modal-title">Add Place</h3>
+          <div id="pe-subtitle" class="pe-subtitle"></div>
+        </div>
+        <div class="pe-header-actions">
+          <span id="pe-completeness" class="pe-completeness"></span>
+          <button type="button" id="close-place-modal" class="btn btn-secondary btn-sm">Close</button>
+        </div>
       </div>
-      <form id="place-form">
-        <input type="hidden" id="place-id" />
-        <div class="form-group"><label for="place-dest">Destination</label><select id="place-dest" required></select></div>
-        <div class="form-row">
-          <div class="form-group"><label for="place-name">Name</label><input id="place-name" required /></div>
-          <div class="form-group"><label for="place-slug">Slug</label><input id="place-slug" required /></div>
-        </div>
-        <div class="form-row">
-          <div class="form-group">
-            <label for="place-category">Category</label>
-            <select id="place-category">
-              <option value="TOURIST_ATTRACTION">TOURIST_ATTRACTION</option><option value="BEACH">BEACH</option><option value="HISTORICAL_PLACE">HISTORICAL_PLACE</option><option value="MUSEUM">MUSEUM</option><option value="RESTAURANT">RESTAURANT</option><option value="CAFE">CAFE</option><option value="SHOPPING">SHOPPING</option><option value="ADVENTURE_ACTIVITY">ADVENTURE_ACTIVITY</option><option value="NATURE_PARK">NATURE_PARK</option><option value="RELIGIOUS_PLACE">RELIGIOUS_PLACE</option><option value="ENTERTAINMENT">ENTERTAINMENT</option><option value="OTHER">OTHER</option>
-            </select>
-          </div>
-          <div class="form-group"><label for="place-rating">Rating</label><input id="place-rating" type="number" step="0.1" min="0" max="5" value="4.5" /></div>
-        </div>
-        <div class="form-row">
-          <div class="form-group"><label for="place-lat">Latitude</label><input id="place-lat" type="number" step="any" required /></div>
-          <div class="form-group"><label for="place-lon">Longitude</label><input id="place-lon" type="number" step="any" required /></div>
-        </div>
-        <div class="form-group"><label for="place-desc">Description</label><textarea id="place-desc" rows="2"></textarea></div>
-        <div class="form-group">
-          <label for="place-image-url">Images <span id="place-images-count" class="label-hint"></span></label>
-          <div id="place-images-list" class="image-list"></div>
-          <div class="image-add-row">
-            <input id="place-image-url" type="url" placeholder="Paste an image URL (https://…) and press Enter" />
-            <button type="button" id="place-image-add" class="btn btn-secondary btn-sm">Add</button>
-          </div>
-          <small class="field-hint">The first image is the cover. Paste several URLs at once (one per line or separated by spaces) to add them all.</small>
-        </div>
-        <button type="submit" class="btn btn-primary btn-full">Save Place</button>
+      <div id="pe-review-note" class="pe-review-note hidden"></div>
+      <form id="place-form" class="pe-body" novalidate>
+        <nav class="pe-tabs" id="pe-tabs" role="tablist" aria-label="Place sections"></nav>
+        <div class="pe-panels" id="pe-panels"></div>
       </form>
+      <div class="pe-footer">
+        <div id="pe-errors" class="pe-errors" role="alert"></div>
+        <div class="pe-footer-actions">
+          <button type="button" class="btn btn-secondary" id="pe-save">Save</button>
+          <button type="button" class="btn btn-primary hidden" id="pe-save-submit">Save &amp; submit for review</button>
+          <button type="button" class="btn btn-primary hidden" id="pe-save-publish" data-admin-only>Save &amp; publish</button>
+        </div>
+      </div>
     </div>
   </div>
 
@@ -635,6 +622,9 @@
   </div>
 
   <div id="toast" class="toast hidden"></div>
+  <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" integrity="sha256-p4NxAoJBhIIN+hmNHrzRCf9tD/miZyoHS5obTRR9BMY=" crossorigin="" />
+  <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js" integrity="sha256-20nQCchB9co0qIjJZRGuk2/Z9VM+kNiyxNV1lvTlZBo=" crossorigin="" defer></script>
   <script src="/admin/admin.js"></script>
+  <script src="/admin/place-editor.js"></script>
 </body>
 </html>

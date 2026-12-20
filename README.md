@@ -107,6 +107,25 @@ admin edits are never overwritten.
 | `PUT /api/v1/admin/master-data/:id` `{ label?, icon?, active?, sortOrder? }` | Admin |
 | `DELETE /api/v1/admin/master-data/:id` | Admin |
 
+## Place editor and photo uploads
+
+The admin console edits a place in one dialog with ten tabs: Basic, Location (map pin picker; coordinates come from the
+pin and can't be typed), Media, Opening hours, Entry fee, Visit info, Tags & facilities, Tips & rules, Contact & links,
+and a Preview of the app page. It checks each tab before saving and shows server errors on the tab they belong to.
+The map uses Leaflet and OpenStreetMap tiles; the address search and "fill address from pin" use OpenStreetMap
+Nominatim from the browser.
+
+**Photo uploads.** `POST /api/v1/admin/media` (Admin, Editor; multipart `file`) accepts JPEG, PNG or WebP up to 4 MB and
+at least 600x400 px. The type and size are read from the file's bytes, not its name. It returns
+`{ id, url, width, height }`. Images are stored in MongoDB (`media_files`) and served publicly by
+`GET /api/v1/media/:id.ext` with a one-year immutable cache header. Photos removed from a place are not deleted from
+`media_files`.
+
+**Stricter place fields.**
+- Every `media` item needs a `credit` (photographer and/or licence).
+- `contactInfo.phone` must be in international format: `+`, country code, 8-15 digits in total.
+- `contactInfo.website`, `website` and `bookingUrl` must be full `https://` links.
+
 ## Place details
 
 `GET /api/v1/places/:id` returns the place plus these optional sections. **A section that has no data is left out of the
