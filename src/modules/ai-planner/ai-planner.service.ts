@@ -9,6 +9,7 @@ import { Model } from 'mongoose';
 import {
   AiJobStatus,
   PlaceStatus,
+  PUBLIC_PLACE_FILTER,
   InvitationStatus,
   ItineraryItemType,
   NotificationType,
@@ -95,7 +96,7 @@ export class AiPlannerService {
 
     const [places, prefs] = await Promise.all([
       this.placeModel
-        .find({ destinationId: dto.destinationId, status: PlaceStatus.ACTIVE })
+        .find({ ...PUBLIC_PLACE_FILTER, destinationId: dto.destinationId, status: PlaceStatus.ACTIVE })
         .sort({ rating: -1 })
         .limit(30)
         .exec(),
@@ -346,7 +347,7 @@ export class AiPlannerService {
         const act = activities[i];
         let validPlaceId: string | null = null;
         if (act.placeId) {
-          const exists = await this.placeModel.exists({ _id: act.placeId });
+          const exists = await this.placeModel.exists({ ...PUBLIC_PLACE_FILTER, _id: act.placeId });
           if (exists) validPlaceId = act.placeId;
         }
 

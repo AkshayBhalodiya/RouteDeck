@@ -6,7 +6,12 @@ import {
 import { InjectModel } from '@nestjs/mongoose';
 import { Model } from 'mongoose';
 import { buildPaginationMeta } from '../../common/dto/pagination.dto';
-import { PlaceStatus, PUBLIC_PLACE_STATUSES } from '../../common/enums';
+import {
+  isPlacePublic,
+  PlacePublishState,
+  PlaceStatus,
+  PUBLIC_PLACE_FILTER,
+} from '../../common/enums';
 import { haversineDistanceKm } from '../../common/utils/geo.util';
 import {
   escapeRegex,
@@ -29,7 +34,11 @@ import {
   normalizeMedia,
   toPlaceSummary,
 } from '../../database/schemas/place-normalize';
-import { Place, PlaceDocument } from '../../database/schemas/place.schema';
+import {
+  Place,
+  PlaceDocument,
+  toAdminPlace,
+} from '../../database/schemas/place.schema';
 import {
   CreatePlaceDto,
   ListPlacesQueryDto,
@@ -40,7 +49,45 @@ import {
 interface ListOptions {
   /** Return the lighter list representation (B2). */
   summary?: boolean;
+  /** Admin-only extra filter (AND-ed with the query filter). */
+  adminFilter?: Record<string, any>;
 }
+
+export type PlaceWorkflowAction = 'submit' | 'publish' | 'unpublish' | 'reject';
+
+export interface FieldChange {
+  field: string;
+  from: any;
+  to: any;
+}
+
+/** Fields that never count as an edit in the audit trail. */
+const AUDIT_IGNORED_FIELDS = new Set(['location', 'updatedAt', 'createdAt', 'updatedBy', '__v']);
+
+const comparable = (v: any) => (v === undefined || v === null || v === '' ? null : JSON.stringify(v));
+
+/** Top-level fields that differ between two plain place objects. */
+export function diffPlaceFields(
+  before: Record<string, any>,
+  after: Record<string, any>,
+  fields: Iterable<string>,
+): FieldChange[] {
+  const out: FieldChange[] = [];
+  for (const field of new Set(fields)) {
+    if (AUDIT_IGNORED_FIELDS.has(field)) continue;
+    if (comparable(before[field]) !== comparable(after[field])) {
+      out.push({ field, from: before[field] ?? null, to: after[field] ?? null });
+    }
+  }
+  return out;
+}
+
+const WORKFLOW_RULES: Record<PlaceWorkflowAction, { from: PlacePublishState[]; to: PlacePublishState }> = {
+  submit: { from: [PlacePublishState.DRAFT], to: PlacePublishState.IN_REVIEW },
+  publish: { from: [PlacePublishState.DRAFT, PlacePublishState.IN_REVIEW], to: PlacePublishState.PUBLISHED },
+  unpublish: { from: [PlacePublishState.PUBLISHED], to: PlacePublishState.DRAFT },
+  reject: { from: [PlacePublishState.IN_REVIEW], to: PlacePublishState.DRAFT },
+};
 
 @Injectable()
 export class PlacesService {
@@ -57,7 +104,7 @@ export class PlacesService {
   private buildFilter(query: ListPlacesQueryDto, includeInactive: boolean) {
     const and: Record<string, any>[] = [];
 
-    if (!includeInactive) and.push({ status: { $in: PUBLIC_PLACE_STATUSES } });
+    if (!includeInactive) and.push({ ...PUBLIC_PLACE_FILTER });
     if (query.destinationId) and.push({ destinationId: query.destinationId });
     if (query.category) and.push({ category: query.category });
     if (query.q?.trim()) {
@@ -96,7 +143,10 @@ export class PlacesService {
     const page = query.page || 1;
     const limit = query.limit || 20;
     const skip = (page - 1) * limit;
-    const filter = this.buildFilter(query, includeInactive);
+    const base = this.buildFilter(query, includeInactive);
+    const filter = opts.adminFilter
+      ? { $and: [...((base as any).$and || []), opts.adminFilter] }
+      : base;
     const hasPoint = query.latitude !== undefined && query.longitude !== undefined;
     const sort = query.sort || 'rating';
 
@@ -155,7 +205,7 @@ export class PlacesService {
     }
 
     const data = docs.map((p, i) => {
-      const json: Record<string, any> = p.toJSON();
+      const json: Record<string, any> = includeInactive ? toAdminPlace(p) : p.toJSON();
       if (opts.summary) return toPlaceSummary(json, distances[i]);
       if (distances[i] !== undefined) json.distanceKm = Number(distances[i]!.toFixed(2));
       return json;
@@ -176,7 +226,7 @@ export class PlacesService {
 
   async nearby(query: NearbyPlacesQueryDto) {
     const radiusKm = query.radiusKm || 10;
-    const filter: Record<string, any> = { status: { $in: PUBLIC_PLACE_STATUSES } };
+    const filter: Record<string, any> = { ...PUBLIC_PLACE_FILTER };
     if (query.category) {
       filter.category = query.category;
     }
@@ -224,10 +274,10 @@ export class PlacesService {
     }));
   }
 
-  /** Public place detail. INACTIVE places are hidden (404). */
+  /** Public place detail. INACTIVE and unpublished places are hidden (404). */
   async getById(id: string) {
     const place = await this.placeModel.findById(id).exec();
-    if (!place || place.status === PlaceStatus.INACTIVE) {
+    if (!isPlacePublic(place)) {
       throw new NotFoundException('Place not found');
     }
     const json: Record<string, any> = place.toJSON();
@@ -365,7 +415,10 @@ export class PlacesService {
     return { set, unset };
   }
 
-  async create(dto: CreatePlaceDto) {
+  async create(
+    dto: CreatePlaceDto,
+    opts: { actorId?: string; publishState?: PlacePublishState } = {},
+  ) {
     const dest = await this.destinationModel.findById(dto.destinationId).exec();
     if (!dest) {
       throw new NotFoundException('Destination not found');
@@ -379,17 +432,36 @@ export class PlacesService {
     }
 
     const { set } = this.prepareWrite(dto, dest.timezone);
+    const publishState = opts.publishState || PlacePublishState.DRAFT;
+    const now = new Date();
     const created = await this.placeModel.create({
       ...set,
       location: {
         type: 'Point',
         coordinates: [dto.longitude, dto.latitude],
       },
+      publishState,
+      createdBy: opts.actorId,
+      updatedBy: opts.actorId,
+      ...(publishState === PlacePublishState.PUBLISHED
+        ? { publishedAt: now, publishedBy: opts.actorId }
+        : {}),
     });
-    return created.toJSON();
+    return toAdminPlace(created);
   }
 
-  async update(id: string, dto: UpdatePlaceDto) {
+  async getForAdmin(id: string) {
+    const place = await this.placeModel.findById(id).exec();
+    if (!place) throw new NotFoundException('Place not found');
+    return toAdminPlace(place);
+  }
+
+  async update(id: string, dto: UpdatePlaceDto, actorId?: string) {
+    return (await this.updateWithChanges(id, dto, actorId)).place;
+  }
+
+  /** Updates a place and returns the fields that actually changed (for the audit log). */
+  async updateWithChanges(id: string, dto: UpdatePlaceDto, actorId?: string) {
     const existing = await this.placeModel.findById(id).exec();
     if (!existing) {
       throw new NotFoundException('Place not found');
@@ -399,6 +471,7 @@ export class PlacesService {
     if (!dest) throw new NotFoundException('Destination not found');
 
     const { set, unset } = this.prepareWrite(dto, dest.timezone, existing);
+    const touched = [...Object.keys(set), ...Object.keys(unset)];
 
     const lat = dto.latitude ?? existing.latitude;
     const lon = dto.longitude ?? existing.longitude;
@@ -406,6 +479,7 @@ export class PlacesService {
       type: 'Point',
       coordinates: [lon, lat],
     };
+    if (actorId) set.updatedBy = actorId;
 
     const updated = await this.placeModel
       .findByIdAndUpdate(
@@ -414,7 +488,79 @@ export class PlacesService {
         { new: true },
       )
       .exec();
-    return updated!.toJSON();
+    const changes = diffPlaceFields(
+      existing.toObject() as any,
+      updated!.toObject() as any,
+      touched,
+    );
+    return { place: toAdminPlace(updated!), changes };
+  }
+
+  // ==================== WORKFLOW (C3) ====================
+
+  /**
+   * Moves a place through Draft -> In review -> Published.
+   * - submit:    DRAFT -> IN_REVIEW (editors and admins)
+   * - publish:   DRAFT | IN_REVIEW -> PUBLISHED (admins)
+   * - unpublish: PUBLISHED -> DRAFT (admins)
+   * - reject:    IN_REVIEW -> DRAFT, with an optional note for the editor (admins)
+   * Role checks are done by the controller.
+   */
+  async transition(id: string, action: PlaceWorkflowAction, actorId: string, note?: string) {
+    const place = await this.placeModel.findById(id).exec();
+    if (!place) throw new NotFoundException('Place not found');
+    const from = (place.publishState || PlacePublishState.PUBLISHED) as PlacePublishState;
+    const rule = WORKFLOW_RULES[action];
+    if (!rule.from.includes(from)) {
+      throw new ConflictException(
+        `Cannot ${action} a place that is ${from.replace('_', ' ').toLowerCase()}`,
+      );
+    }
+    const now = new Date();
+    const set: Record<string, any> = { publishState: rule.to, updatedBy: actorId };
+    const unset: Record<string, ''> = {};
+    if (action === 'submit') {
+      set.submittedAt = now;
+      set.submittedBy = actorId;
+      unset.reviewNote = '';
+    } else if (action === 'publish') {
+      set.publishedAt = now;
+      set.publishedBy = actorId;
+      unset.reviewNote = '';
+    } else if (action === 'reject') {
+      if (note?.trim()) set.reviewNote = note.trim();
+      else unset.reviewNote = '';
+    }
+    const updated = await this.placeModel
+      .findByIdAndUpdate(
+        id,
+        { $set: set, ...(Object.keys(unset).length ? { $unset: unset } : {}) },
+        { new: true },
+      )
+      .exec();
+    return { place: toAdminPlace(updated!), from, to: rule.to };
+  }
+
+  /** Publishes or unpublishes many places at once. Places already in the target state are left alone. */
+  async bulkTransition(ids: string[], action: 'publish' | 'unpublish', actorId: string) {
+    const rule = WORKFLOW_RULES[action];
+    const fromFilter = rule.from.includes(PlacePublishState.PUBLISHED)
+      ? { $or: [{ publishState: { $in: rule.from } }, { publishState: { $exists: false } }, { publishState: null }] }
+      : { publishState: { $in: rule.from } };
+    const filter = { _id: { $in: ids }, ...fromFilter };
+    const changedIds: string[] = (await this.placeModel.find(filter).select('_id').lean().exec()).map(
+      (p: any) => p._id,
+    );
+    if (changedIds.length) {
+      const now = new Date();
+      const set: Record<string, any> = { publishState: rule.to, updatedBy: actorId };
+      if (action === 'publish') Object.assign(set, { publishedAt: now, publishedBy: actorId });
+      await this.placeModel.updateMany(
+        { _id: { $in: changedIds } },
+        { $set: set, ...(action === 'publish' ? { $unset: { reviewNote: '' } } : {}) },
+      );
+    }
+    return { matched: ids.length, changed: changedIds.length, changedIds, publishState: rule.to };
   }
 
   async remove(id: string) {

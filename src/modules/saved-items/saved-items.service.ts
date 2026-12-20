@@ -6,7 +6,7 @@ import {
 import { InjectModel } from '@nestjs/mongoose';
 import { Model } from 'mongoose';
 import { buildPaginationMeta } from '../../common/dto/pagination.dto';
-import { SavedItemType } from '../../common/enums';
+import { isPlacePublic, SavedItemType } from '../../common/enums';
 import {
   Destination,
   DestinationDocument,
@@ -83,7 +83,7 @@ export class SavedItemsService {
       if (!dest) throw new NotFoundException('Destination not found');
     } else {
       const place = await this.placeModel.findById(dto.itemId).exec();
-      if (!place) throw new NotFoundException('Place not found');
+      if (!isPlacePublic(place)) throw new NotFoundException('Place not found');
     }
 
     const existing = await this.savedItemModel

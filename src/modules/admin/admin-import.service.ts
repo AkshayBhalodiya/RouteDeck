@@ -11,6 +11,7 @@ import {
   ItineraryItemType,
   PlaceCategory,
   PlaceFacility,
+  PlacePublishState,
   PlaceStatus,
   PlaceTag,
   TripRole,
@@ -125,6 +126,7 @@ const COLUMNS: Record<ImportEntity, Record<string, string[]>> = {
     bookingUrl: ['bookingurl', 'tickets', 'ticketurl'],
     status: ['status'],
     statusNote: ['statusnote'],
+    publishState: ['publishstate', 'publish', 'workflow'],
   },
   trips: {
     name: ['name', 'tripname', 'trip'],
@@ -214,6 +216,7 @@ const TEMPLATE_SAMPLES: Record<ImportEntity, Record<string, any>[]> = {
       bookingUrl: '',
       status: 'ACTIVE',
       statusNote: '',
+      publishState: 'PUBLISHED',
     },
     {
       name: 'Fort Aguada',
@@ -244,6 +247,7 @@ const TEMPLATE_SAMPLES: Record<ImportEntity, Record<string, any>[]> = {
       bookingUrl: '',
       status: 'ACTIVE',
       statusNote: '',
+      publishState: 'PUBLISHED',
     },
   ],
   trips: [
@@ -426,6 +430,7 @@ export class AdminImportService {
         { col: 'bookingUrl', note: 'Optional ticket/booking link.' },
         { col: 'status', note: `Optional. ${Object.values(PlaceStatus).join(', ')} (INACTIVE hides the place)` },
         { col: 'statusNote', note: 'Optional, e.g. "Closed for restoration till 15 Jan".' },
+        { col: 'publishState', note: `Optional, default PUBLISHED. One of: ${Object.values(PlacePublishState).join(', ')}. Only PUBLISHED places are shown in the app.` },
       ];
     }
     if (entity === 'trips') {
@@ -816,7 +821,7 @@ export class AdminImportService {
 
   // ==================== PLACES ====================
 
-  async importPlaces(rawRows: RawRow[], dryRun: boolean): Promise<ImportSummary> {
+  async importPlaces(rawRows: RawRow[], dryRun: boolean, actorId?: string): Promise<ImportSummary> {
     const results: ImportRowResult[] = [];
     const seenSlugs = new Set<string>();
     const destCache = new Map<string, { id: string; currency: string } | null>();
@@ -912,6 +917,8 @@ export class AdminImportService {
           statusNote: this.str(r.statusNote),
         };
         Object.keys(payload).forEach((k) => payload[k] === undefined && delete payload[k]);
+        const publishState =
+          this.enumVal(r.publishState, PlacePublishState, 'publishState') || PlacePublishState.PUBLISHED;
 
         const dto = plainToInstance(CreatePlaceDto, payload);
         const errors = await validate(dto, { whitelist: true, forbidNonWhitelisted: true });
@@ -934,7 +941,7 @@ export class AdminImportService {
         }
 
         // Same path as the admin API, so media, entry fee and hours are normalized identically.
-        const created: any = await this.placesService.create(dto);
+        const created: any = await this.placesService.create(dto, { actorId, publishState });
         results.push({ row: rowNum, status: 'created', label, id: created.id });
       } catch (err: any) {
         results.push({ row: rowNum, status: 'error', label, message: this.errMsg(err) });

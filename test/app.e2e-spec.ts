@@ -46,6 +46,16 @@ describe('RouteDeck Backend End-to-End Tests (MongoDB)', () => {
   let expenseId = '';
   let aiJobId = '';
 
+  const editorEmail = `e2e.editor.${runId}@routedeck.test`;
+  let editorToken = '';
+
+  /** New admin places start as DRAFT; publish them so the public API can see them. */
+  const publishPlace = (id: string) =>
+    request(app.getHttpServer())
+      .post(`/api/v1/admin/places/${id}/publish`)
+      .set('Authorization', `Bearer ${adminToken}`)
+      .expect(201);
+
   beforeAll(async () => {
     const moduleFixture: TestingModule = await Test.createTestingModule({
       imports: [AppModule],
@@ -69,7 +79,7 @@ describe('RouteDeck Backend End-to-End Tests (MongoDB)', () => {
     if (connection?.readyState === 1) {
       await Promise.all([
         connection.collection('users').deleteMany({
-          email: { $in: [userEmail, friendEmail, adminEmail] },
+          email: { $in: [userEmail, friendEmail, adminEmail, editorEmail] },
         }),
         connection.collection('destinations').deleteMany({
           slug: { $regex: `^e2e-goa-${runId}` },
@@ -272,6 +282,7 @@ describe('RouteDeck Backend End-to-End Tests (MongoDB)', () => {
         })
         .expect(201);
       placeId = placeRes.body.data.id;
+      await publishPlace(placeId);
     });
 
     it('GET /api/v1/places/nearby & /api/v1/search -> returns created data', async () => {
@@ -516,6 +527,7 @@ describe('RouteDeck Backend End-to-End Tests (MongoDB)', () => {
         })
         .expect(201);
       richPlaceId = res.body.data.id;
+      await publishPlace(richPlaceId);
 
       const detail = await request(app.getHttpServer())
         .get(`/api/v1/places/${richPlaceId}`)
@@ -576,6 +588,7 @@ describe('RouteDeck Backend End-to-End Tests (MongoDB)', () => {
         })
         .expect(201);
       closedPlaceId = res.body.data.id;
+      await publishPlace(closedPlaceId);
     });
 
     it('Destination places: summaries, filters and sorting', async () => {
@@ -839,6 +852,146 @@ describe('RouteDeck Backend End-to-End Tests (MongoDB)', () => {
         .set('Authorization', `Bearer ${adminToken}`)
         .expect(200);
       await request(app.getHttpServer()).get(`/api/v1/places/${closedPlaceId}`).expect(404);
+    });
+  });
+
+  describe('7. Workflow, roles & audit log (C3)', () => {
+    let draftId = '';
+
+    beforeAll(async () => {
+      await request(app.getHttpServer())
+        .post('/api/v1/auth/register')
+        .send({ displayName: 'E2E Editor', email: editorEmail, password })
+        .expect(201);
+      const admin = await request(app.getHttpServer())
+        .get('/api/v1/admin/users?limit=100')
+        .set('Authorization', `Bearer ${adminToken}`)
+        .expect(200);
+      const editor = admin.body.data.find((u: any) => u.email === editorEmail);
+      await request(app.getHttpServer())
+        .patch(`/api/v1/admin/users/${editor.id}/role`)
+        .set('Authorization', `Bearer ${adminToken}`)
+        .send({ role: UserRole.EDITOR })
+        .expect(200);
+      const login = await request(app.getHttpServer())
+        .post('/api/v1/auth/login')
+        .send({ email: editorEmail, password })
+        .expect(200);
+      editorToken = login.body.data.accessToken;
+    });
+
+    it('Editor creates a place; it starts as a hidden DRAFT', async () => {
+      const res = await request(app.getHttpServer())
+        .post('/api/v1/admin/places')
+        .set('Authorization', `Bearer ${editorToken}`)
+        .send({
+          destinationId,
+          name: 'E2E Draft Cafe',
+          slug: `e2e-baga-${runId}-draft`,
+          category: PlaceCategory.CAFE,
+          latitude: 15.51,
+          longitude: 73.76,
+        })
+        .expect(201);
+      draftId = res.body.data.id;
+      expect(res.body.data.publishState).toBe('DRAFT');
+
+      await request(app.getHttpServer()).get(`/api/v1/places/${draftId}`).expect(404);
+      const list = await request(app.getHttpServer())
+        .get(`/api/v1/destinations/${destinationId}/places`)
+        .expect(200);
+      expect(list.body.data.map((p: any) => p.id)).not.toContain(draftId);
+      // Workflow fields never leak into the public API.
+      const pub = await request(app.getHttpServer()).get(`/api/v1/places/${placeId}`).expect(200);
+      expect(pub.body.data.publishState).toBeUndefined();
+      expect(pub.body.data.createdBy).toBeUndefined();
+
+      const admin = await request(app.getHttpServer())
+        .get(`/api/v1/admin/places?publishState=DRAFT&q=E2E Draft Cafe`)
+        .set('Authorization', `Bearer ${editorToken}`)
+        .expect(200);
+      expect(admin.body.data.map((p: any) => p.id)).toEqual([draftId]);
+    });
+
+    it('Editor can submit but not publish, delete or reach admin-only screens', async () => {
+      const auth = (r: request.Test) => r.set('Authorization', `Bearer ${editorToken}`);
+      await auth(request(app.getHttpServer()).post(`/api/v1/admin/places/${draftId}/publish`)).expect(403);
+      await auth(request(app.getHttpServer()).delete(`/api/v1/admin/places/${draftId}`)).expect(403);
+      await auth(request(app.getHttpServer()).get('/api/v1/admin/users')).expect(403);
+      await auth(request(app.getHttpServer()).get('/api/v1/admin/audit-logs')).expect(403);
+      await auth(request(app.getHttpServer()).put(`/api/v1/admin/places/${draftId}`))
+        .send({ status: 'INACTIVE' })
+        .expect(403);
+      await auth(request(app.getHttpServer()).get('/api/v1/admin/place-reports')).expect(200);
+
+      const submitted = await auth(
+        request(app.getHttpServer()).post(`/api/v1/admin/places/${draftId}/submit`),
+      ).expect(201);
+      expect(submitted.body.data.publishState).toBe('IN_REVIEW');
+      // Submitting twice is a conflict.
+      await auth(request(app.getHttpServer()).post(`/api/v1/admin/places/${draftId}/submit`)).expect(409);
+    });
+
+    it('Admin sends back with a note, then publishes; the app sees it', async () => {
+      const rejected = await request(app.getHttpServer())
+        .post(`/api/v1/admin/places/${draftId}/reject`)
+        .set('Authorization', `Bearer ${adminToken}`)
+        .send({ note: 'Add opening hours' })
+        .expect(201);
+      expect(rejected.body.data).toMatchObject({ publishState: 'DRAFT', reviewNote: 'Add opening hours' });
+
+      const published = await publishPlace(draftId);
+      expect(published.body.data.publishState).toBe('PUBLISHED');
+      expect(published.body.data.reviewNote).toBeUndefined();
+      await request(app.getHttpServer()).get(`/api/v1/places/${draftId}`).expect(200);
+
+      const bulk = await request(app.getHttpServer())
+        .post('/api/v1/admin/places/bulk-publish')
+        .set('Authorization', `Bearer ${adminToken}`)
+        .send({ ids: [draftId, placeId], action: 'unpublish' })
+        .expect(201);
+      expect(bulk.body.data).toMatchObject({ matched: 2, changed: 2, publishState: 'DRAFT' });
+      await request(app.getHttpServer()).get(`/api/v1/places/${placeId}`).expect(404);
+      await request(app.getHttpServer())
+        .post('/api/v1/admin/places/bulk-publish')
+        .set('Authorization', `Bearer ${adminToken}`)
+        .send({ ids: [draftId, placeId], action: 'publish' })
+        .expect(201);
+      await request(app.getHttpServer()).get(`/api/v1/places/${placeId}`).expect(200);
+    });
+
+    it('Audit log records who changed which fields', async () => {
+      await request(app.getHttpServer())
+        .put(`/api/v1/admin/places/${draftId}`)
+        .set('Authorization', `Bearer ${editorToken}`)
+        .send({ name: 'E2E Draft Cafe Renamed', rating: 4.1 })
+        .expect(200);
+
+      const history = await request(app.getHttpServer())
+        .get(`/api/v1/admin/places/${draftId}/history`)
+        .set('Authorization', `Bearer ${editorToken}`)
+        .expect(200);
+      const actions = history.body.data.map((l: any) => l.action);
+      expect(actions).toEqual(
+        expect.arrayContaining(['PLACE_CREATED', 'PLACE_SUBMITTED', 'PLACE_REJECTED', 'PLACE_PUBLISHED', 'PLACE_UPDATED']),
+      );
+      const update = history.body.data.find((l: any) => l.action === 'PLACE_UPDATED');
+      expect(update.actorEmail).toBe(editorEmail);
+      expect(update.actorRole).toBe('EDITOR');
+      expect(update.targetLabel).toBe('E2E Draft Cafe Renamed');
+      expect(update.changes).toEqual(
+        expect.arrayContaining([
+          { field: 'name', from: 'E2E Draft Cafe', to: 'E2E Draft Cafe Renamed' },
+          { field: 'rating', from: null, to: 4.1 },
+        ]),
+      );
+
+      const filtered = await request(app.getHttpServer())
+        .get(`/api/v1/admin/audit-logs?targetType=PLACE&q=${encodeURIComponent(editorEmail)}`)
+        .set('Authorization', `Bearer ${adminToken}`)
+        .expect(200);
+      expect(filtered.body.data.length).toBeGreaterThanOrEqual(2);
+      expect(filtered.body.data.every((l: any) => l.targetType === 'PLACE')).toBe(true);
     });
   });
 

@@ -83,7 +83,7 @@
 
         <div class="nav-section-label">Travel Catalog</div>
         <nav class="nav-list">
-          <button class="nav-btn" data-tab="destinations">
+          <button class="nav-btn" data-tab="destinations" data-admin-only>
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="10"/><path d="M2 12h20M12 2a15.3 15.3 0 0 1 4 10 15.3 15.3 0 0 1-4 10 15.3 15.3 0 0 1-4-10 15.3 15.3 0 0 1 4-10z"/></svg>
             Destinations
           </button>
@@ -93,29 +93,29 @@
           </button>
         </nav>
 
-        <div class="nav-section-label">Operations</div>
+        <div class="nav-section-label" data-admin-only>Operations</div>
         <nav class="nav-list">
-          <button class="nav-btn" data-tab="users">
+          <button class="nav-btn" data-tab="users" data-admin-only>
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M23 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13a4 4 0 0 1 0 7.75"/></svg>
             Users
           </button>
-          <button class="nav-btn" data-tab="trips">
+          <button class="nav-btn" data-tab="trips" data-admin-only>
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="2" y="7" width="20" height="14" rx="2"/><path d="M16 21V5a2 2 0 0 0-2-2h-4a2 2 0 0 0-2 2v16"/></svg>
             Trips & Itinerary
           </button>
-          <button class="nav-btn" data-tab="notifications">
+          <button class="nav-btn" data-tab="notifications" data-admin-only>
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M18 8A6 6 0 0 0 6 8c0 7-3 9-3 9h18s-3-2-3-9"/><path d="M13.73 21a2 2 0 0 1-3.46 0"/></svg>
             Notifications
           </button>
         </nav>
 
-        <div class="nav-section-label">System</div>
+        <div class="nav-section-label" data-admin-only>System</div>
         <nav class="nav-list">
-          <button class="nav-btn" data-tab="ai">
+          <button class="nav-btn" data-tab="ai" data-admin-only>
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 2v4M12 18v4M4.93 4.93l2.83 2.83M16.24 16.24l2.83 2.83M2 12h4M18 12h4M4.93 19.07l2.83-2.83M16.24 7.76l2.83-2.83"/></svg>
             AI & Integrations
           </button>
-          <button class="nav-btn" data-tab="audit">
+          <button class="nav-btn" data-tab="audit" data-admin-only>
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/><line x1="16" y1="13" x2="8" y2="13"/><line x1="16" y1="17" x2="8" y2="17"/></svg>
             Audit Logs
           </button>
@@ -157,15 +157,17 @@
             <div class="stat-card"><div><div class="stat-label">Total Users</div><div id="stat-users" class="stat-value">0</div></div><span class="stat-icon icon-indigo">U</span></div>
             <div class="stat-card"><div><div class="stat-label">Destinations</div><div id="stat-destinations" class="stat-value">0</div></div><span class="stat-icon icon-sky">D</span></div>
             <div class="stat-card"><div><div class="stat-label">Places</div><div id="stat-places" class="stat-value">0</div></div><span class="stat-icon icon-emerald">P</span></div>
+            <div class="stat-card"><div><div class="stat-label">Places in review</div><div id="stat-places-review" class="stat-value">0</div></div><span class="stat-icon icon-sky">R</span></div>
+            <div class="stat-card"><div><div class="stat-label">Draft places</div><div id="stat-places-draft" class="stat-value">0</div></div><span class="stat-icon icon-amber">D</span></div>
             <div class="stat-card"><div><div class="stat-label">Active Trips</div><div id="stat-trips" class="stat-value">0</div></div><span class="stat-icon icon-amber">T</span></div>
             <div class="stat-card"><div><div class="stat-label">AI Jobs</div><div id="stat-ai" class="stat-value">0</div></div><span class="stat-icon icon-indigo">AI</span></div>
             <div class="stat-card"><div><div class="stat-label">Notifications</div><div id="stat-notifications" class="stat-value">0</div></div><span class="stat-icon icon-sky">N</span></div>
           </div>
-          <div class="card card-table">
+          <div class="card card-table" data-admin-only>
             <div style="padding: 16px 20px; border-bottom: 1px solid var(--border); font-weight: 600;">Recent Audit Activity</div>
             <div class="table-wrap">
               <table>
-                <thead><tr><th>Action</th><th>Target</th><th>Actor ID</th><th>Time</th></tr></thead>
+                <thead><tr><th>Action</th><th>Target</th><th>Who</th><th>Time</th></tr></thead>
                 <tbody id="dashboard-audit-body"></tbody>
               </table>
             </div>
@@ -202,18 +204,27 @@
             </div>
             <div class="toolbar">
               <input id="filter-places" class="search-input" placeholder="Search places..." />
-              <button id="places-delete-selected-btn" class="btn btn-danger hidden">Delete selected</button>
-              <button id="places-delete-all-btn" class="btn btn-danger">Delete all…</button>
-              <button class="btn btn-secondary" data-open-import="places">Import CSV / Excel</button>
+              <select id="filter-places-state" class="filter-select" aria-label="Filter by publishing state">
+                <option value="">All states</option>
+                <option value="DRAFT">Draft</option>
+                <option value="IN_REVIEW">In review</option>
+                <option value="PUBLISHED">Published</option>
+              </select>
+              <button id="places-publish-selected-btn" class="btn btn-secondary hidden" data-admin-only>Publish selected</button>
+              <button id="places-unpublish-selected-btn" class="btn btn-secondary hidden" data-admin-only>Unpublish selected</button>
+              <button id="places-delete-selected-btn" class="btn btn-danger hidden" data-admin-only>Delete selected</button>
+              <button id="places-delete-all-btn" class="btn btn-danger" data-admin-only>Delete all…</button>
+              <button class="btn btn-secondary" data-open-import="places" data-admin-only>Import CSV / Excel</button>
               <button id="add-place-btn" class="btn btn-primary">+ Add Place</button>
             </div>
           </div>
           <div class="card card-table table-wrap">
             <table>
-              <thead><tr><th class="col-check"><input type="checkbox" id="places-select-all" title="Select all shown places" aria-label="Select all shown places" /></th><th>Name</th><th>Category</th><th>Destination</th><th>Rating</th><th>Status</th><th>Actions</th></tr></thead>
+              <thead><tr><th class="col-check"><input type="checkbox" id="places-select-all" title="Select all shown places" aria-label="Select all shown places" /></th><th>Name</th><th>Category</th><th>Destination</th><th>Rating</th><th>Status</th><th>Publishing</th><th>Actions</th></tr></thead>
               <tbody id="places-body"></tbody>
             </table>
           </div>
+          <div class="pager" id="places-pager"></div>
         </section>
 
         <!-- Users Tab -->
@@ -320,15 +331,28 @@
           <div class="page-header">
             <div>
               <h2>Audit Logs</h2>
-              <p class="page-desc">Immutable trail of administrative and security actions.</p>
+              <p class="page-desc">Who changed what, and when.</p>
+            </div>
+            <div class="toolbar">
+              <input id="filter-audit" class="search-input" placeholder="Search by email, action or name..." />
+              <select id="filter-audit-type" class="filter-select" aria-label="Filter by target type">
+                <option value="">All targets</option>
+                <option value="PLACE">Places</option>
+                <option value="DESTINATION">Destinations</option>
+                <option value="USER">Users</option>
+                <option value="TRIP">Trips</option>
+                <option value="IMPORT">Imports</option>
+                <option value="NOTIFICATION">Notifications</option>
+              </select>
             </div>
           </div>
           <div class="card card-table table-wrap">
             <table>
-              <thead><tr><th>Action</th><th>Target Type</th><th>Target ID</th><th>Actor ID</th><th>Timestamp</th></tr></thead>
+              <thead><tr><th>When</th><th>Who</th><th>Action</th><th>Target</th><th>What changed</th></tr></thead>
               <tbody id="audit-body"></tbody>
             </table>
           </div>
+          <div class="pager" id="audit-pager"></div>
         </section>
       </main>
     </div>
@@ -428,7 +452,7 @@
         <div class="form-group"><label for="user-password">Password (min 8 chars)</label><input id="user-password" type="password" minlength="8" required /></div>
         <div class="form-group">
           <label for="user-role">Role</label>
-          <select id="user-role"><option value="USER">USER</option><option value="ADMIN">ADMIN</option></select>
+          <select id="user-role"><option value="USER">User (app only)</option><option value="EDITOR">Editor (edit places, submit for publishing)</option><option value="ADMIN">Admin (everything)</option></select>
         </div>
         <button type="submit" class="btn btn-primary btn-full">Create User</button>
       </form>
@@ -540,6 +564,16 @@
         </div>
         <button type="submit" id="places-delete-submit" class="btn btn-danger-solid btn-full" disabled>Delete places</button>
       </form>
+    </div>
+  </div>
+
+  <div id="place-history-modal" class="modal-backdrop hidden">
+    <div class="modal" style="max-width: 760px;">
+      <div class="modal-header">
+        <h3 id="place-history-title">History</h3>
+        <button id="close-place-history-modal" class="btn btn-secondary btn-sm">Close</button>
+      </div>
+      <div id="place-history-content"></div>
     </div>
   </div>
 

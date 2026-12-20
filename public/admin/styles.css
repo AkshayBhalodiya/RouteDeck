@@ -1085,3 +1085,42 @@ textarea:focus {
     padding: 26px 20px;
   }
 }
+
+/* ===== Roles, workflow & audit (Part C3) ===== */
+body.is-editor [data-admin-only] { display: none !important; }
+
+.filter-select { width: auto; min-width: 140px; }
+
+.pager {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 10px;
+  margin-top: 12px;
+  font-size: 13px;
+  color: var(--muted);
+}
+.pager:empty { display: none; }
+
+.badge-review { background: var(--info-soft); color: var(--info); }
+
+.workflow-note {
+  display: block;
+  margin-top: 4px;
+  font-size: 12px;
+  color: var(--warning);
+  max-width: 260px;
+}
+
+.change-list { list-style: none; margin: 0; padding: 0; font-size: 12px; }
+.change-list li { padding: 2px 0; }
+.change-list .change-field { font-weight: 600; }
+.change-list .change-from { color: var(--danger); text-decoration: line-through; word-break: break-word; }
+.change-list .change-to { color: var(--success); word-break: break-word; }
+
+.history-entry {
+  border-bottom: 1px solid var(--border);
+  padding: 10px 0;
+}
+.history-entry:last-child { border-bottom: 0; }
+.history-meta { font-size: 12px; color: var(--muted); margin-bottom: 4px; }

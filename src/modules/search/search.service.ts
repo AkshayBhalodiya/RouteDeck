@@ -1,7 +1,7 @@
 import { Injectable } from '@nestjs/common';
 import { InjectModel } from '@nestjs/mongoose';
 import { Model } from 'mongoose';
-import { EntityStatus, PUBLIC_PLACE_STATUSES } from '../../common/enums';
+import { EntityStatus, PUBLIC_PLACE_FILTER } from '../../common/enums';
 import { escapeRegex } from '../../common/utils/validation.util';
 import {
   Destination,
@@ -61,7 +61,7 @@ export class SearchService {
     }
 
     if (type === 'ALL' || type === 'PLACE') {
-      const placeFilter: Record<string, any> = { status: { $in: PUBLIC_PLACE_STATUSES } };
+      const placeFilter: Record<string, any> = { ...PUBLIC_PLACE_FILTER };
       if (regex) {
         placeFilter.$or = [{ name: regex }, { description: regex }];
       }
@@ -104,7 +104,7 @@ export class SearchService {
         .limit(5)
         .exec(),
       this.placeModel
-        .find({ status: { $in: PUBLIC_PLACE_STATUSES }, name: regex })
+        .find({ ...PUBLIC_PLACE_FILTER, name: regex })
         .sort({ rating: -1 })
         .limit(5)
         .exec(),

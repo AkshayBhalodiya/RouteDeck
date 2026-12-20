@@ -7,7 +7,7 @@ import { ConfigService } from '@nestjs/config';
 import { InjectModel } from '@nestjs/mongoose';
 import { randomBytes } from 'crypto';
 import { Model } from 'mongoose';
-import { ItineraryItemType, PlaceStatus, TripRole } from '../../common/enums';
+import { isPlacePublic, ItineraryItemType, TripRole } from '../../common/enums';
 import {
   fieldError,
   minutesToTime,
@@ -152,7 +152,7 @@ export class ItineraryService {
 
   private async findUsablePlace(placeId: string) {
     const place = await this.placeModel.findById(placeId).exec();
-    if (!place || place.status === PlaceStatus.INACTIVE) {
+    if (!isPlacePublic(place)) {
       throw fieldError('placeId', 'placeId does not match an available place');
     }
     return place;
