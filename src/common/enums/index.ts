@@ -1,7 +1,12 @@
 export enum UserRole {
   USER = 'USER',
+  /** Admin console access limited to editing places and handling reports. */
+  EDITOR = 'EDITOR',
   ADMIN = 'ADMIN',
 }
+
+/** Roles that can sign in to the admin console. */
+export const STAFF_ROLES: UserRole[] = [UserRole.ADMIN, UserRole.EDITOR];
 
 export enum AccountStatus {
   ACTIVE = 'ACTIVE',
@@ -147,6 +152,32 @@ export const PUBLIC_PLACE_STATUSES: PlaceStatus[] = [
   PlaceStatus.TEMPORARILY_CLOSED,
   PlaceStatus.PERMANENTLY_CLOSED,
 ];
+
+/**
+ * Editorial state of a place. Only PUBLISHED places are visible in the app.
+ * Places stored before this field existed have no value and count as PUBLISHED.
+ */
+export enum PlacePublishState {
+  DRAFT = 'DRAFT',
+  IN_REVIEW = 'IN_REVIEW',
+  PUBLISHED = 'PUBLISHED',
+}
+
+/** Mongo filter for places the app may see: a public status and published. */
+export const PUBLIC_PLACE_FILTER = {
+  status: { $in: PUBLIC_PLACE_STATUSES },
+  publishState: { $nin: [PlacePublishState.DRAFT, PlacePublishState.IN_REVIEW] },
+};
+
+export function isPlacePublic<T extends { status?: string; publishState?: string | null }>(
+  place: T | null | undefined,
+): place is T {
+  return (
+    !!place &&
+    PUBLIC_PLACE_STATUSES.includes(place.status as PlaceStatus) &&
+    (!place.publishState || place.publishState === PlacePublishState.PUBLISHED)
+  );
+}
 
 export enum PlaceTag {
   HISTORY = 'HISTORY',

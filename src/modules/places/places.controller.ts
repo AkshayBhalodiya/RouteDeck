@@ -83,7 +83,7 @@ export class PlacesController {
 
 @ApiTags('Admin')
 @ApiBearerAuth('access-token')
-@Roles(UserRole.ADMIN)
+@Roles(UserRole.ADMIN, UserRole.EDITOR)
 @Controller('admin/place-reports')
 export class AdminPlaceReportsController {
   constructor(private readonly reportsService: PlaceReportsService) {}

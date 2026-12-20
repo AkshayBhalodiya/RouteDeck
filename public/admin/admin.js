@@ -6,6 +6,12 @@ let usersCache = [];
 let tripsCache = [];
 let currentManagedTripId = '';
 let placeImages = [];
+let currentUser = null;
+const isAdmin = () => currentUser?.role === 'ADMIN';
+const STAFF_ROLES = ['ADMIN', 'EDITOR'];
+const placesQuery = { page: 1, limit: 50 };
+let placesMeta = null;
+const auditQuery = { page: 1, limit: 50 };
 const selectedPlaceIds = new Set();
 
 const $ = (id) => document.getElementById(id);
@@ -116,10 +122,12 @@ async function initSession() {
   }
   try {
     const me = await api('/auth/me');
-    if (me.data.role !== 'ADMIN') {
-      throw new Error('Administrator privileges required');
+    if (!STAFF_ROLES.includes(me.data.role)) {
+      throw new Error('Admin or editor access required');
     }
-    $('admin-email-label').textContent = me.data.email;
+    currentUser = me.data;
+    document.body.classList.toggle('is-editor', !isAdmin());
+    $('admin-email-label').textContent = `${me.data.email}${isAdmin() ? '' : ' · Editor'}`;
     $('login-view').classList.add('hidden');
     $('app-view').classList.remove('hidden');
     switchTab('dashboard');
@@ -135,7 +143,7 @@ async function loadDashboard() {
   try {
     const [dash, logs] = await Promise.all([
       api('/admin/dashboard'),
-      api('/admin/audit-logs?limit=10'),
+      isAdmin() ? api('/admin/audit-logs?limit=10') : Promise.resolve({ data: [] }),
     ]);
     $('stat-users').textContent = dash.data.usersCount;
     $('stat-destinations').textContent = dash.data.destinationsCount;
@@ -143,18 +151,22 @@ async function loadDashboard() {
     $('stat-trips').textContent = dash.data.tripsCount;
     $('stat-ai').textContent = dash.data.aiJobsCount ?? 0;
     $('stat-notifications').textContent = dash.data.notificationsCount ?? 0;
+    $('stat-places-review').textContent = dash.data.placesInReviewCount ?? 0;
+    $('stat-places-draft').textContent = dash.data.placesDraftCount ?? 0;
 
-    $('dashboard-audit-body').innerHTML = logs.data
-      .map(
-        (l) => `
+    $('dashboard-audit-body').innerHTML = logs.data.length
+      ? logs.data
+          .map(
+            (l) => `
       <tr>
         <td><span class="badge badge-info">${escapeHtml(l.action)}</span></td>
-        <td>${escapeHtml(l.targetType)} (${escapeHtml(String(l.targetId).slice(0, 8))}...)</td>
-        <td>${escapeHtml(String(l.actorId).slice(0, 8))}...</td>
+        <td>${escapeHtml(auditTargetText(l))}</td>
+        <td>${escapeHtml(l.actorEmail || String(l.actorId).slice(0, 8) + '…')}</td>
         <td>${escapeHtml(new Date(l.createdAt).toLocaleString())}</td>
       </tr>`,
-      )
-      .join('');
+          )
+          .join('')
+      : '<tr><td colspan="4" class="empty-state">No recent activity.</td></tr>';
   } catch (err) {
     showToast(err.message);
   }
@@ -199,15 +211,32 @@ async function loadDestinations() {
   }
 }
 
+const PUBLISH_STATE_BADGE = {
+  DRAFT: ['badge-secondary', 'Draft'],
+  IN_REVIEW: ['badge-review', 'In review'],
+  PUBLISHED: ['badge-success', 'Published'],
+};
+
+function publishStateBadge(state) {
+  const [cls, label] = PUBLISH_STATE_BADGE[state] || PUBLISH_STATE_BADGE.PUBLISHED;
+  return `<span class="badge ${cls}">${label}</span>`;
+}
+
+/** Workflow buttons for one place, depending on its state and the signed-in role. */
+function placeWorkflowButtons(p) {
+  const id = escapeHtml(p.id);
+  const state = p.publishState || 'PUBLISHED';
+  const btns = [];
+  if (state === 'DRAFT') btns.push(`<button class="btn btn-secondary btn-sm" data-place-flow="submit" data-place-id="${id}">Submit for review</button>`);
+  if (isAdmin() && state !== 'PUBLISHED') btns.push(`<button class="btn btn-primary btn-sm" data-place-flow="publish" data-place-id="${id}">Publish</button>`);
+  if (isAdmin() && state === 'IN_REVIEW') btns.push(`<button class="btn btn-secondary btn-sm" data-place-flow="reject" data-place-id="${id}">Send back</button>`);
+  if (isAdmin() && state === 'PUBLISHED') btns.push(`<button class="btn btn-secondary btn-sm" data-place-flow="unpublish" data-place-id="${id}">Unpublish</button>`);
+  return btns.join('');
+}
+
 function renderPlaces() {
-  const q = ($('filter-places')?.value || '').toLowerCase();
   const destMap = new Map(destinationsCache.map((d) => [d.id, d.name]));
-  const rows = placesCache.filter(
-    (p) =>
-      p.name.toLowerCase().includes(q) ||
-      p.category.toLowerCase().includes(q) ||
-      (destMap.get(p.destinationId) || '').toLowerCase().includes(q),
-  );
+  const rows = placesCache;
   $('places-body').innerHTML = rows.length
     ? rows
         .map(
@@ -228,30 +257,163 @@ function renderPlaces() {
         <td>${escapeHtml(destMap.get(p.destinationId) || p.destinationId)}</td>
         <td>${p.rating ?? '-'}</td>
         <td><span class="badge ${p.status === 'ACTIVE' ? 'badge-success' : 'badge-warning'}">${escapeHtml(p.status)}</span></td>
+        <td>${publishStateBadge(p.publishState)}${p.reviewNote ? `<small class="workflow-note" title="Note from the reviewer">${escapeHtml(p.reviewNote)}</small>` : ''}</td>
         <td class="actions-cell">
           <button class="btn btn-secondary btn-sm" data-edit-place="${escapeHtml(p.id)}">Edit</button>
-          <button class="btn btn-danger btn-sm" data-del-place="${escapeHtml(p.id)}">Delete</button>
+          ${placeWorkflowButtons(p)}
+          <button class="btn btn-secondary btn-sm" data-place-history="${escapeHtml(p.id)}">History</button>
+          ${isAdmin() ? `<button class="btn btn-danger btn-sm" data-del-place="${escapeHtml(p.id)}">Delete</button>` : ''}
         </td>
       </tr>`,
         )
         .join('')
-    : '<tr><td colspan="7" class="empty-state">No places found.</td></tr>';
+    : '<tr><td colspan="8" class="empty-state">No places found.</td></tr>';
+  renderPager('places-pager', placesMeta, (page) => {
+    placesQuery.page = page;
+    loadPlaces();
+  });
   updatePlaceSelectionUi(rows);
 }
 
+/** Renders "Page x of y" with previous/next buttons into a .pager element. */
+function renderPager(elId, meta, onPage) {
+  const el = $(elId);
+  if (!el) return;
+  if (!meta || meta.totalPages <= 1) {
+    el.innerHTML = meta && meta.total ? `<span>${meta.total} total</span>` : '';
+    return;
+  }
+  el.innerHTML = `
+    <span>${meta.total} total · page ${meta.page} of ${meta.totalPages}</span>
+    <button type="button" class="btn btn-secondary btn-sm" data-pager-prev ${meta.page <= 1 ? 'disabled' : ''}>Previous</button>
+    <button type="button" class="btn btn-secondary btn-sm" data-pager-next ${meta.page >= meta.totalPages ? 'disabled' : ''}>Next</button>`;
+  el.querySelector('[data-pager-prev]').onclick = () => onPage(meta.page - 1);
+  el.querySelector('[data-pager-next]').onclick = () => onPage(meta.page + 1);
+}
+
+function placesQueryString() {
+  const params = new URLSearchParams({ page: placesQuery.page, limit: placesQuery.limit });
+  const q = ($('filter-places')?.value || '').trim();
+  const state = $('filter-places-state')?.value || '';
+  if (q) params.set('q', q);
+  if (state) params.set('publishState', state);
+  return params.toString();
+}
+
+let placesLoadSeq = 0;
 async function loadPlaces() {
+  const seq = ++placesLoadSeq;
   try {
     if (destinationsCache.length === 0) {
       const destRes = await api('/admin/destinations?limit=100');
       destinationsCache = destRes.data;
     }
-    const res = await api('/admin/places?limit=100');
+    const res = await api(`/admin/places?${placesQueryString()}`);
+    if (seq !== placesLoadSeq) return; // a newer search is on its way
     placesCache = res.data;
-    const known = new Set(placesCache.map((p) => p.id));
-    [...selectedPlaceIds].forEach((id) => !known.has(id) && selectedPlaceIds.delete(id));
+    placesMeta = res.meta;
     renderPlaces();
   } catch (err) {
     showToast(err.message, true);
+  }
+}
+
+let placesSearchTimer = null;
+function onPlacesFilterChange() {
+  clearTimeout(placesSearchTimer);
+  placesSearchTimer = setTimeout(() => {
+    placesQuery.page = 1;
+    loadPlaces();
+  }, 250);
+}
+
+async function runPlaceWorkflow(action, id) {
+  const labels = {
+    submit: 'Submitted for review',
+    publish: 'Published. The app can now show this place',
+    unpublish: 'Unpublished. The app no longer shows this place',
+    reject: 'Sent back to draft',
+  };
+  let body = {};
+  if (action === 'reject') {
+    const note = prompt('Note for the editor (optional): what needs fixing?');
+    if (note === null) return;
+    body = { note };
+  }
+  if (action === 'unpublish' && !confirm('Take this place out of the app? It goes back to Draft.')) return;
+  await api(`/admin/places/${id}/${action}`, { method: 'POST', body: JSON.stringify(body) });
+  showToast(labels[action]);
+  loadPlaces();
+}
+
+async function bulkPublishSelected(action) {
+  const ids = [...selectedPlaceIds];
+  if (!ids.length) return;
+  const verb = action === 'publish' ? 'Publish' : 'Unpublish';
+  if (!confirm(`${verb} ${ids.length} selected place(s)?`)) return;
+  try {
+    const res = await api('/admin/places/bulk-publish', { method: 'POST', body: JSON.stringify({ ids, action }) });
+    const unchanged = res.data.matched - res.data.changed;
+    showToast(`${res.data.changed} place(s) ${action}ed${unchanged ? `, ${unchanged} already in that state` : ''}`);
+    selectedPlaceIds.clear();
+    loadPlaces();
+  } catch (err) {
+    showToast(err.message, true);
+  }
+}
+
+// ==================== AUDIT HELPERS ====================
+function auditTargetText(l) {
+  if (l.targetLabel) return `${l.targetType}: ${l.targetLabel}`;
+  return `${l.targetType} (${String(l.targetId).slice(0, 8)}…)`;
+}
+
+function formatAuditValue(v) {
+  if (v === null || v === undefined || v === '') return '(empty)';
+  if (typeof v === 'string') return v.length > 120 ? `${v.slice(0, 120)}…` : v;
+  const json = JSON.stringify(v);
+  return json.length > 120 ? `${json.slice(0, 120)}…` : json;
+}
+
+function renderChanges(changes) {
+  if (!changes || !changes.length) return '';
+  return `<ul class="change-list">${changes
+    .map(
+      (c) => `<li><span class="change-field">${escapeHtml(c.field)}</span>: <span class="change-from">${escapeHtml(formatAuditValue(c.from))}</span> → <span class="change-to">${escapeHtml(formatAuditValue(c.to))}</span></li>`,
+    )
+    .join('')}</ul>`;
+}
+
+function renderAuditDetails(l) {
+  if (l.changes?.length) return renderChanges(l.changes);
+  if (!l.details) return '<span style="color:var(--muted)">-</span>';
+  const d = { ...l.details };
+  delete d.ids;
+  return `<small style="color:var(--muted)">${escapeHtml(formatAuditValue(d))}</small>`;
+}
+
+async function openPlaceHistory(id) {
+  const place = placesCache.find((p) => p.id === id);
+  $('place-history-title').textContent = `History: ${place ? place.name : 'place'}`;
+  $('place-history-content').innerHTML = '<p class="empty-state">Loading…</p>';
+  $('place-history-modal').classList.remove('hidden');
+  try {
+    const res = await api(`/admin/places/${id}/history?limit=100`);
+    $('place-history-content').innerHTML = res.data.length
+      ? res.data
+          .map(
+            (l) => `
+        <div class="history-entry">
+          <div class="history-meta">${escapeHtml(new Date(l.createdAt).toLocaleString())} · ${escapeHtml(l.actorEmail || l.actorId)}${l.actorRole ? ` (${escapeHtml(l.actorRole.toLowerCase())})` : ''}</div>
+          <span class="badge badge-info">${escapeHtml(l.action)}</span>
+          ${l.details?.note ? `<div class="workflow-note">${escapeHtml(l.details.note)}</div>` : ''}
+          ${renderChanges(l.changes)}
+        </div>`,
+          )
+          .join('')
+      : '<p class="empty-state">No changes recorded yet. Changes made before the audit log existed are not listed.</p>';
+  } catch (err) {
+    $('place-history-content').innerHTML = `<p class="empty-state">${escapeHtml(err.message)}</p>`;
   }
 }
 
@@ -270,14 +432,15 @@ function renderUsers() {
       <tr>
         <td>${escapeHtml(u.displayName)}</td>
         <td>${escapeHtml(u.email)}</td>
-        <td><span class="badge ${u.role === 'ADMIN' ? 'badge-info' : 'badge-secondary'}">${escapeHtml(u.role)}</span></td>
+        <td>
+          <select class="filter-select" data-user-role="${escapeHtml(u.id)}" aria-label="Role of ${escapeHtml(u.email)}" ${currentUser && currentUser.id === u.id ? 'disabled title="You cannot change your own role"' : ''}>
+            ${['USER', 'EDITOR', 'ADMIN'].map((r) => `<option value="${r}" ${u.role === r ? 'selected' : ''}>${r === 'USER' ? 'User' : r === 'EDITOR' ? 'Editor' : 'Admin'}</option>`).join('')}
+          </select>
+        </td>
         <td><span class="badge ${u.accountStatus === 'ACTIVE' ? 'badge-success' : 'badge-danger'}">${escapeHtml(u.accountStatus)}</span></td>
         <td class="actions-cell">
           <button class="btn btn-secondary btn-sm" data-toggle-status="${escapeHtml(u.id)}" data-current-status="${escapeHtml(u.accountStatus)}">
             ${u.accountStatus === 'ACTIVE' ? 'Disable' : 'Activate'}
-          </button>
-          <button class="btn btn-secondary btn-sm" data-toggle-role="${escapeHtml(u.id)}" data-current-role="${escapeHtml(u.role)}">
-            ${u.role === 'ADMIN' ? 'Make User' : 'Make Admin'}
           </button>
           <button class="btn btn-danger btn-sm" data-del-user="${escapeHtml(u.id)}">Delete</button>
         </td>
@@ -475,19 +638,30 @@ async function loadAiJobs() {
 
 async function loadAuditLogs() {
   try {
-    const res = await api('/admin/audit-logs?limit=100');
-    $('audit-body').innerHTML = res.data
-      .map(
-        (l) => `
+    const params = new URLSearchParams({ page: auditQuery.page, limit: auditQuery.limit });
+    const q = ($('filter-audit')?.value || '').trim();
+    const type = $('filter-audit-type')?.value || '';
+    if (q) params.set('q', q);
+    if (type) params.set('targetType', type);
+    const res = await api(`/admin/audit-logs?${params}`);
+    $('audit-body').innerHTML = res.data.length
+      ? res.data
+          .map(
+            (l) => `
       <tr>
+        <td style="white-space:nowrap">${escapeHtml(new Date(l.createdAt).toLocaleString())}</td>
+        <td>${escapeHtml(l.actorEmail || l.actorId)}${l.actorRole ? `<br/><small style="color:var(--muted)">${escapeHtml(l.actorRole.toLowerCase())}</small>` : ''}</td>
         <td><span class="badge badge-info">${escapeHtml(l.action)}</span></td>
-        <td>${escapeHtml(l.targetType)}</td>
-        <td>${escapeHtml(l.targetId)}</td>
-        <td>${escapeHtml(l.actorId)}</td>
-        <td>${escapeHtml(new Date(l.createdAt).toLocaleString())}</td>
+        <td>${escapeHtml(auditTargetText(l))}</td>
+        <td>${renderAuditDetails(l)}</td>
       </tr>`,
-      )
-      .join('');
+          )
+          .join('')
+      : '<tr><td colspan="5" class="empty-state">No matching entries.</td></tr>';
+    renderPager('audit-pager', res.meta, (page) => {
+      auditQuery.page = page;
+      loadAuditLogs();
+    });
   } catch (err) {
     showToast(err.message);
   }
@@ -659,7 +833,35 @@ $('theme-toggle-btn').addEventListener('click', () => {
   applyTheme(current === 'dark' ? 'light' : 'dark');
 });
 $('filter-destinations').addEventListener('input', renderDestinations);
-$('filter-places').addEventListener('input', renderPlaces);
+$('filter-places').addEventListener('input', onPlacesFilterChange);
+$('filter-places-state').addEventListener('change', onPlacesFilterChange);
+let auditSearchTimer = null;
+$('filter-audit').addEventListener('input', () => {
+  clearTimeout(auditSearchTimer);
+  auditSearchTimer = setTimeout(() => {
+    auditQuery.page = 1;
+    loadAuditLogs();
+  }, 250);
+});
+$('filter-audit-type').addEventListener('change', () => {
+  auditQuery.page = 1;
+  loadAuditLogs();
+});
+$('close-place-history-modal').addEventListener('click', () => $('place-history-modal').classList.add('hidden'));
+$('places-publish-selected-btn').addEventListener('click', () => bulkPublishSelected('publish'));
+$('places-unpublish-selected-btn').addEventListener('click', () => bulkPublishSelected('unpublish'));
+$('users-body').addEventListener('change', async (e) => {
+  const id = e.target.dataset?.userRole;
+  if (!id) return;
+  const role = e.target.value;
+  try {
+    await api(`/admin/users/${id}/role`, { method: 'PATCH', body: JSON.stringify({ role }) });
+    showToast(`Role updated to ${role.toLowerCase()}`);
+  } catch (err) {
+    showToast(err.message, true);
+  }
+  loadUsers();
+});
 $('filter-users').addEventListener('input', renderUsers);
 $('filter-trips').addEventListener('input', renderTrips);
 
@@ -733,7 +935,7 @@ $('place-form').addEventListener('submit', async (e) => {
       showToast('Place updated');
     } else {
       await api('/admin/places', { method: 'POST', body: JSON.stringify(payload) });
-      showToast('Place created');
+      showToast('Place created as a draft. Submit or publish it from the list');
     }
     $('place-modal').classList.add('hidden');
     loadPlaces();
@@ -770,6 +972,10 @@ function updatePlaceSelectionUi(rows) {
   const btn = $('places-delete-selected-btn');
   btn.classList.toggle('hidden', n === 0);
   btn.textContent = `Delete selected (${n})`;
+  $('places-publish-selected-btn').classList.toggle('hidden', n === 0);
+  $('places-publish-selected-btn').textContent = `Publish selected (${n})`;
+  $('places-unpublish-selected-btn').classList.toggle('hidden', n === 0);
+  $('places-unpublish-selected-btn').textContent = `Unpublish selected (${n})`;
   const all = $('places-select-all');
   const shownSelected = visiblePlaceIds.filter((id) => selectedPlaceIds.has(id)).length;
   all.checked = visiblePlaceIds.length > 0 && shownSelected === visiblePlaceIds.length;
@@ -1121,15 +1327,8 @@ document.addEventListener('click', async (e) => {
       showToast(`User status updated to ${next}`);
       loadUsers();
     }
-    if (ds.toggleRole) {
-      const next = ds.currentRole === 'ADMIN' ? 'USER' : 'ADMIN';
-      await api(`/admin/users/${ds.toggleRole}/role`, {
-        method: 'PATCH',
-        body: JSON.stringify({ role: next }),
-      });
-      showToast(`User role updated to ${next}`);
-      loadUsers();
-    }
+    if (ds.placeFlow) await runPlaceWorkflow(ds.placeFlow, ds.placeId);
+    if (ds.placeHistory) openPlaceHistory(ds.placeHistory);
     if (ds.delUser && confirm('Soft-delete this user?')) {
       await api(`/admin/users/${ds.delUser}`, { method: 'DELETE' });
       showToast('User deleted');

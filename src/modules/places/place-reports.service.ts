@@ -8,7 +8,7 @@ import {
 import { InjectModel } from '@nestjs/mongoose';
 import { Model } from 'mongoose';
 import { buildPaginationMeta } from '../../common/dto/pagination.dto';
-import { PlaceReportStatus, PlaceReportType, PlaceStatus } from '../../common/enums';
+import { isPlacePublic, PlaceReportStatus, PlaceReportType } from '../../common/enums';
 import { fieldError } from '../../common/utils/validation.util';
 import {
   PlaceReport,
@@ -37,8 +37,8 @@ export class PlaceReportsService {
   ) {}
 
   async create(userId: string, placeId: string, dto: CreatePlaceReportDto) {
-    const place = await this.placeModel.findById(placeId).select('status').exec();
-    if (!place || place.status === PlaceStatus.INACTIVE) {
+    const place = await this.placeModel.findById(placeId).select('status publishState').exec();
+    if (!isPlacePublic(place)) {
       throw new NotFoundException('Place not found');
     }
     const message = dto.message?.trim() || '';

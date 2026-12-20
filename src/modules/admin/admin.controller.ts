@@ -4,6 +4,7 @@ import {
   ConflictException,
   Controller,
   Delete,
+  ForbiddenException,
   Get,
   NotFoundException,
   Param,
@@ -39,12 +40,19 @@ import {
   IsNumber,
   IsOptional,
   IsString,
+  IsIn,
   Length,
+  MaxLength,
   Min,
   MinLength,
 } from 'class-validator';
 import { Model } from 'mongoose';
-import { CurrentUser, ResponseMessage, Roles } from '../../common/decorators';
+import {
+  AuthenticatedUser,
+  CurrentUser,
+  ResponseMessage,
+  Roles,
+} from '../../common/decorators';
 import {
   buildPaginationMeta,
   PaginationQueryDto,
@@ -54,6 +62,8 @@ import {
   AuthProvider,
   ExpenseCategory,
   InvitationStatus,
+  PlacePublishState,
+  PlaceStatus,
   ItineraryItemType,
   NoteVisibility,
   NotificationType,
@@ -66,7 +76,6 @@ import {
   AiGenerationJob,
   AiGenerationJobDocument,
 } from '../../database/schemas/ai-generation-job.schema';
-import { AuditLog, AuditLogDocument } from '../../database/schemas/audit-log.schema';
 import {
   Destination,
   DestinationDocument,
@@ -114,6 +123,7 @@ import {
   UpdatePlaceDto,
 } from '../places/dto/places.dto';
 import { PlacesService } from '../places/places.service';
+import { AuditService } from './audit.service';
 import { memoryStorage } from 'multer';
 import {
   AdminImportService,
@@ -302,6 +312,61 @@ export class AdminBulkDeletePlacesDto {
   dryRun?: boolean;
 }
 
+export class AdminListPlacesQueryDto extends ListPlacesQueryDto {
+  @ApiPropertyOptional({ enum: PlacePublishState, description: 'Admin only: filter by editorial state' })
+  @IsOptional()
+  @IsEnum(PlacePublishState)
+  publishState?: PlacePublishState;
+}
+
+export class PlaceWorkflowNoteDto {
+  @ApiPropertyOptional({ example: 'Please add opening hours before publishing' })
+  @IsOptional()
+  @IsString()
+  @MaxLength(1000)
+  note?: string;
+}
+
+export class AdminBulkPublishPlacesDto {
+  @ApiProperty({ type: [String] })
+  @IsArray()
+  @ArrayNotEmpty()
+  @ArrayMaxSize(5000)
+  @IsString({ each: true })
+  ids: string[];
+
+  @ApiProperty({ enum: ['publish', 'unpublish'] })
+  @IsIn(['publish', 'unpublish'])
+  action: 'publish' | 'unpublish';
+}
+
+export class AuditLogQueryDto extends PaginationQueryDto {
+  @ApiPropertyOptional({ example: 'PLACE' })
+  @IsOptional()
+  @IsString()
+  targetType?: string;
+
+  @ApiPropertyOptional()
+  @IsOptional()
+  @IsString()
+  targetId?: string;
+
+  @ApiPropertyOptional()
+  @IsOptional()
+  @IsString()
+  actorId?: string;
+
+  @ApiPropertyOptional({ example: 'PLACE_UPDATED' })
+  @IsOptional()
+  @IsString()
+  action?: string;
+
+  @ApiPropertyOptional({ description: 'Search actor email, action or target name' })
+  @IsOptional()
+  @IsString()
+  q?: string;
+}
+
 export class AdminCreateNotificationDto {
   @ApiPropertyOptional({ description: 'Leave empty to broadcast to all active users' })
   @IsOptional()
@@ -351,11 +416,10 @@ export class AdminController {
     private readonly notificationModel: Model<NotificationDocument>,
     @InjectModel(AiGenerationJob.name)
     private readonly aiJobModel: Model<AiGenerationJobDocument>,
-    @InjectModel(AuditLog.name)
-    private readonly auditLogModel: Model<AuditLogDocument>,
     private readonly destinationsService: DestinationsService,
     private readonly placesService: PlacesService,
     private readonly importService: AdminImportService,
+    private readonly auditService: AuditService,
   ) {}
 
   private async logAdminAction(
@@ -363,18 +427,28 @@ export class AdminController {
     action: string,
     targetType: string,
     targetId: string,
-    details?: Record<string, any>,
+    details?: Record<string, any> | null,
+    extra: { targetLabel?: string; changes?: { field: string; from: any; to: any }[] } = {},
   ) {
-    await this.auditLogModel.create({
+    await this.auditService.log({
       actorId,
       action,
       targetType,
       targetId,
       details: details || null,
+      ...extra,
     });
   }
 
+  /** Editors may not hide places (INACTIVE works like a delete). */
+  private assertEditorMayWrite(user: AuthenticatedUser, dto: { status?: PlaceStatus }) {
+    if (user.role !== UserRole.ADMIN && dto.status === PlaceStatus.INACTIVE) {
+      throw new ForbiddenException('Only admins can set a place to INACTIVE');
+    }
+  }
+
   @Get('dashboard')
+  @Roles(UserRole.ADMIN, UserRole.EDITOR)
   @ResponseMessage('Admin dashboard retrieved successfully')
   @ApiOperation({ summary: 'Get admin dashboard metrics' })
   async dashboard() {
@@ -385,6 +459,8 @@ export class AdminController {
       tripsCount,
       aiJobsCount,
       notificationsCount,
+      placesDraftCount,
+      placesInReviewCount,
     ] = await Promise.all([
       this.userModel.countDocuments({}),
       this.destinationModel.countDocuments({}),
@@ -392,9 +468,13 @@ export class AdminController {
       this.tripModel.countDocuments({ deletedAt: null }),
       this.aiJobModel.countDocuments({}),
       this.notificationModel.countDocuments({}),
+      this.placeModel.countDocuments({ publishState: PlacePublishState.DRAFT }),
+      this.placeModel.countDocuments({ publishState: PlacePublishState.IN_REVIEW }),
     ]);
 
     return {
+      placesDraftCount,
+      placesInReviewCount,
       usersCount,
       destinationsCount,
       placesCount,
@@ -559,6 +639,7 @@ export class AdminController {
 
   // ==================== DESTINATIONS CRUD ====================
   @Get('destinations')
+  @Roles(UserRole.ADMIN, UserRole.EDITOR)
   @ResponseMessage('Admin destinations retrieved successfully')
   @ApiOperation({ summary: 'List all destinations including inactive (Admin only)' })
   listDestinations(@Query() query: ListDestinationsQueryDto) {
@@ -620,10 +701,55 @@ export class AdminController {
 
   // ==================== PLACES CRUD ====================
   @Get('places')
+  @Roles(UserRole.ADMIN, UserRole.EDITOR)
   @ResponseMessage('Admin places retrieved successfully')
-  @ApiOperation({ summary: 'List all places including inactive (Admin only)' })
-  listPlaces(@Query() query: ListPlacesQueryDto) {
-    return this.placesService.list(query, true);
+  @ApiOperation({ summary: 'List all places including inactive and unpublished (Admin, Editor)' })
+  listPlaces(@Query() query: AdminListPlacesQueryDto) {
+    const { publishState, ...rest } = query;
+    const adminFilter =
+      publishState === PlacePublishState.PUBLISHED
+        ? { publishState: { $nin: [PlacePublishState.DRAFT, PlacePublishState.IN_REVIEW] } }
+        : publishState
+          ? { publishState }
+          : undefined;
+    return this.placesService.list(rest as ListPlacesQueryDto, true, { adminFilter });
+  }
+
+  @Get('places/:id')
+  @Roles(UserRole.ADMIN, UserRole.EDITOR)
+  @ResponseMessage('Place retrieved successfully')
+  @ApiOperation({ summary: 'Get any place with its workflow fields (Admin, Editor)' })
+  getPlace(@Param('id') id: string) {
+    return this.placesService.getForAdmin(id);
+  }
+
+  @Get('places/:id/history')
+  @Roles(UserRole.ADMIN, UserRole.EDITOR)
+  @ResponseMessage('Place history retrieved successfully')
+  @ApiOperation({ summary: 'Audit trail of one place: who changed what and when (Admin, Editor)' })
+  placeHistory(@Param('id') id: string, @Query() query: PaginationQueryDto) {
+    return this.auditService.list({ ...query, targetType: 'PLACE', targetId: id });
+  }
+
+  @Post('places/bulk-publish')
+  @ResponseMessage('Places publish state updated')
+  @ApiOperation({ summary: 'Publish or unpublish many places at once (Admin only)' })
+  async bulkPublishPlaces(
+    @CurrentUser('id') adminId: string,
+    @Body() dto: AdminBulkPublishPlacesDto,
+  ) {
+    const res = await this.placesService.bulkTransition(dto.ids, dto.action, adminId);
+    if (res.changed > 0) {
+      await this.logAdminAction(
+        adminId,
+        dto.action === 'publish' ? 'PLACES_BULK_PUBLISHED' : 'PLACES_BULK_UNPUBLISHED',
+        'PLACE',
+        'selected',
+        { matched: res.matched, changed: res.changed, ids: res.changedIds },
+      );
+    }
+    const { changedIds, ...out } = res;
+    return out;
   }
 
   @Post('places/bulk-delete')
@@ -660,28 +786,100 @@ export class AdminController {
   }
 
   @Post('places')
+  @Roles(UserRole.ADMIN, UserRole.EDITOR)
   @ResponseMessage('Place created successfully')
-  @ApiOperation({ summary: 'Create a new place (Admin only)' })
+  @ApiOperation({ summary: 'Create a new place. New places start as DRAFT (Admin, Editor)' })
   async createPlace(
-    @CurrentUser('id') adminId: string,
+    @CurrentUser() user: AuthenticatedUser,
     @Body() dto: CreatePlaceDto,
   ) {
-    const created: any = await this.placesService.create(dto);
-    await this.logAdminAction(adminId, 'PLACE_CREATED', 'PLACE', created.id);
+    this.assertEditorMayWrite(user, dto);
+    const created: any = await this.placesService.create(dto, { actorId: user.id });
+    await this.logAdminAction(user.id, 'PLACE_CREATED', 'PLACE', created.id, null, {
+      targetLabel: created.name,
+    });
     return created;
   }
 
   @Put('places/:id')
+  @Roles(UserRole.ADMIN, UserRole.EDITOR)
   @ResponseMessage('Place updated successfully')
-  @ApiOperation({ summary: 'Update a place (Admin only)' })
+  @ApiOperation({ summary: 'Update a place. Changes to a published place are live at once (Admin, Editor)' })
   async updatePlace(
-    @CurrentUser('id') adminId: string,
+    @CurrentUser() user: AuthenticatedUser,
     @Param('id') id: string,
     @Body() dto: UpdatePlaceDto,
   ) {
-    const updated = await this.placesService.update(id, dto);
-    await this.logAdminAction(adminId, 'PLACE_UPDATED', 'PLACE', id);
-    return updated;
+    this.assertEditorMayWrite(user, dto);
+    const { place, changes } = await this.placesService.updateWithChanges(id, dto, user.id);
+    if (changes.length) {
+      await this.logAdminAction(
+        user.id,
+        'PLACE_UPDATED',
+        'PLACE',
+        id,
+        { fields: changes.map((c) => c.field) },
+        { targetLabel: place.name, changes },
+      );
+    }
+    return place;
+  }
+
+  @Post('places/:id/submit')
+  @Roles(UserRole.ADMIN, UserRole.EDITOR)
+  @ResponseMessage('Place submitted for review')
+  @ApiOperation({ summary: 'Submit a draft place for publishing: DRAFT -> IN_REVIEW (Admin, Editor)' })
+  submitPlace(@CurrentUser('id') actorId: string, @Param('id') id: string) {
+    return this.runPlaceTransition(actorId, id, 'submit');
+  }
+
+  @Post('places/:id/publish')
+  @ResponseMessage('Place published')
+  @ApiOperation({ summary: 'Publish a place so the app can see it (Admin only)' })
+  publishPlace(@CurrentUser('id') actorId: string, @Param('id') id: string) {
+    return this.runPlaceTransition(actorId, id, 'publish');
+  }
+
+  @Post('places/:id/unpublish')
+  @ResponseMessage('Place unpublished')
+  @ApiOperation({ summary: 'Take a published place out of the app: PUBLISHED -> DRAFT (Admin only)' })
+  unpublishPlace(@CurrentUser('id') actorId: string, @Param('id') id: string) {
+    return this.runPlaceTransition(actorId, id, 'unpublish');
+  }
+
+  @Post('places/:id/reject')
+  @ResponseMessage('Place sent back to draft')
+  @ApiOperation({ summary: 'Send a place in review back to draft with a note (Admin only)' })
+  rejectPlace(
+    @CurrentUser('id') actorId: string,
+    @Param('id') id: string,
+    @Body() dto: PlaceWorkflowNoteDto,
+  ) {
+    return this.runPlaceTransition(actorId, id, 'reject', dto.note);
+  }
+
+  private async runPlaceTransition(
+    actorId: string,
+    id: string,
+    action: 'submit' | 'publish' | 'unpublish' | 'reject',
+    note?: string,
+  ) {
+    const { place, from, to } = await this.placesService.transition(id, action, actorId, note);
+    const ACTIONS = {
+      submit: 'PLACE_SUBMITTED',
+      publish: 'PLACE_PUBLISHED',
+      unpublish: 'PLACE_UNPUBLISHED',
+      reject: 'PLACE_REJECTED',
+    };
+    await this.logAdminAction(
+      actorId,
+      ACTIONS[action],
+      'PLACE',
+      id,
+      note ? { note } : null,
+      { targetLabel: place.name, changes: [{ field: 'publishState', from, to }] },
+    );
+    return place;
   }
 
   @Delete('places/:id')
@@ -691,8 +889,11 @@ export class AdminController {
     @CurrentUser('id') adminId: string,
     @Param('id') id: string,
   ) {
+    const before = await this.placeModel.findById(id).select('name').lean().exec();
     const res = await this.placesService.remove(id);
-    await this.logAdminAction(adminId, 'PLACE_DELETED', 'PLACE', id, res);
+    await this.logAdminAction(adminId, 'PLACE_DELETED', 'PLACE', id, res, {
+      targetLabel: (before as any)?.name,
+    });
     return res;
   }
 
@@ -1013,7 +1214,7 @@ export class AdminController {
     @Query('dryRun') dryRun?: string,
   ) {
     const rows = await this.importService.parseFile(file);
-    const result = await this.importService.importPlaces(rows, dryRun === 'true');
+    const result = await this.importService.importPlaces(rows, dryRun === 'true', adminId);
     await this.logImport(adminId, result, file);
     return result;
   }
@@ -1209,25 +1410,11 @@ export class AdminController {
 
   @Get('audit-logs')
   @ResponseMessage('Audit logs retrieved successfully')
-  @ApiOperation({ summary: 'List administrative and security audit logs (Admin only)' })
-  async listAuditLogs(@Query() query: PaginationQueryDto) {
-    const page = query.page || 1;
-    const limit = query.limit || 20;
-    const skip = (page - 1) * limit;
-
-    const [logs, total] = await Promise.all([
-      this.auditLogModel
-        .find({})
-        .sort({ createdAt: -1 })
-        .skip(skip)
-        .limit(limit)
-        .exec(),
-      this.auditLogModel.countDocuments({}),
-    ]);
-
-    return {
-      data: logs.map((l) => l.toJSON()),
-      meta: buildPaginationMeta(page, limit, total),
-    };
+  @ApiOperation({
+    summary:
+      'List audit logs: who changed what and when. Filter by targetType, targetId, actorId, action or q (Admin only)',
+  })
+  listAuditLogs(@Query() query: AuditLogQueryDto) {
+    return this.auditService.list(query);
   }
 }

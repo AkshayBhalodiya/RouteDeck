@@ -1,6 +1,6 @@
 import { Prop, Schema, SchemaFactory } from '@nestjs/mongoose';
 import { Document } from 'mongoose';
-import { PlaceCategory, PlaceStatus } from '../../common/enums';
+import { PlaceCategory, PlacePublishState, PlaceStatus } from '../../common/enums';
 import { normalizePlaceOutput } from './place-normalize';
 import { generateUuid } from '../../common/utils/crypto.util';
 import { baseSchemaOptions } from './schema-options';
@@ -129,6 +129,34 @@ export class Place {
   @Prop({ type: String, default: undefined })
   statusNote?: string;
 
+  // ----- Editorial workflow (admin only, never in public responses) -----
+
+  /** No default on purpose: places stored before this field existed count as PUBLISHED. */
+  @Prop({ type: String, enum: PlacePublishState, default: undefined, index: true })
+  publishState?: PlacePublishState;
+
+  @Prop({ type: Date, default: undefined })
+  submittedAt?: Date;
+
+  @Prop({ type: String, default: undefined })
+  submittedBy?: string;
+
+  @Prop({ type: Date, default: undefined })
+  publishedAt?: Date;
+
+  @Prop({ type: String, default: undefined })
+  publishedBy?: string;
+
+  /** Note from the admin who sent the place back to draft. */
+  @Prop({ type: String, default: undefined })
+  reviewNote?: string;
+
+  @Prop({ type: String, default: undefined })
+  createdBy?: string;
+
+  @Prop({ type: String, default: undefined })
+  updatedBy?: string;
+
   createdAt?: Date;
   updatedAt?: Date;
 }
@@ -147,6 +175,18 @@ export const REMOVED_PLACE_FIELDS = [
   'localCurrency',
   'estimatedVisitMinutes',
 ];
+
+/** Workflow fields: left out of toJSON (public API) and added back by `toAdminPlace`. */
+export const ADMIN_ONLY_PLACE_FIELDS = [
+  'publishState',
+  'submittedAt',
+  'submittedBy',
+  'publishedAt',
+  'publishedBy',
+  'reviewNote',
+  'createdBy',
+  'updatedBy',
+] as const;
 for (const key of ['toJSON', 'toObject'] as const) {
   const base = baseSchemaOptions[key] as any;
   PlaceSchema.set(key, {
@@ -154,6 +194,7 @@ for (const key of ['toJSON', 'toObject'] as const) {
     transform: (doc: any, ret: any, opts: any) => {
       const out = base.transform(doc, ret, opts);
       REMOVED_PLACE_FIELDS.forEach((f) => delete out[f]);
+      if (key === 'toJSON') ADMIN_ONLY_PLACE_FIELDS.forEach((f) => delete out[f]);
       // API shape (legacy conversion, media/images sync) only for JSON output.
       return key === 'toJSON' ? normalizePlaceOutput(out) : out;
     },
@@ -172,3 +213,14 @@ PlaceSchema.pre('save', function (next) {
   }
   next();
 });
+
+/** Place JSON for the admin console: the public shape plus the workflow fields. */
+export function toAdminPlace(doc: PlaceDocument): Record<string, any> {
+  const json: Record<string, any> = doc.toJSON();
+  for (const f of ADMIN_ONLY_PLACE_FIELDS) {
+    const v = doc.get(f);
+    if (v !== undefined && v !== null) json[f] = v;
+  }
+  json.publishState = json.publishState || PlacePublishState.PUBLISHED;
+  return json;
+}

@@ -58,6 +58,35 @@ returning them and rejects them on create/update. To also delete them from docum
 npm run migrate:remove-place-fields
 ```
 
+## Publishing workflow, roles and audit log
+
+Places have an editorial state, `publishState`: `DRAFT` → `IN_REVIEW` → `PUBLISHED`. **The app only sees published
+places**: drafts and places in review return 404 and are left out of every list, search, saved item and itinerary
+lookup. Places stored before this field existed have no value and count as published. Places created in the admin
+console start as `DRAFT`. Places created by the CSV/Excel import are `PUBLISHED` unless the optional `publishState`
+column says otherwise.
+
+| Endpoint | Who | Does |
+| --- | --- | --- |
+| `POST /api/v1/admin/places/:id/submit` | Admin, Editor | `DRAFT` → `IN_REVIEW` |
+| `POST /api/v1/admin/places/:id/publish` | Admin | `DRAFT` or `IN_REVIEW` → `PUBLISHED` |
+| `POST /api/v1/admin/places/:id/unpublish` | Admin | `PUBLISHED` → `DRAFT` |
+| `POST /api/v1/admin/places/:id/reject` `{ note }` | Admin | `IN_REVIEW` → `DRAFT`, the note is shown to the editor as `reviewNote` |
+| `POST /api/v1/admin/places/bulk-publish` `{ ids, action: publish \| unpublish }` | Admin | Many places at once |
+| `GET /api/v1/admin/places?publishState=` | Admin, Editor | Filter the admin list by state |
+| `GET /api/v1/admin/places/:id/history` | Admin, Editor | Audit trail of one place |
+
+A move that doesn't fit the current state returns 409. Edits to a published place are live at once.
+
+**Roles.** `ADMIN` can do everything. `EDITOR` can sign in to the admin console, create and edit places, submit them for
+publishing and work the place reports queue. Editors can't publish, unpublish or delete places, set a place to
+`INACTIVE`, or open users, trips, destinations, notifications, imports or the audit log (403). Set a user's role in the
+admin console's Users tab or with `PATCH /api/v1/admin/users/:id/role`.
+
+**Audit log.** Every admin action is stored with the actor's email and role, the target's name and, for place edits and
+state changes, the changed fields as `changes: [{ field, from, to }]`. `GET /api/v1/admin/audit-logs` accepts
+`targetType`, `targetId`, `actorId`, `action` and `q` (searches email, action and target name).
+
 ## Place details
 
 `GET /api/v1/places/:id` returns the place plus these optional sections. **A section that has no data is left out of the
