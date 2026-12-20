@@ -92,6 +92,7 @@ describe('RouteDeck Backend End-to-End Tests (MongoDB)', () => {
         connection.collection('place_master_data').deleteMany({
           value: { $regex: `^E2E_${runId}` },
         }),
+        connection.collection('media_files').deleteMany({ originalName: { $regex: `^e2e-${runId}` } }),
         connection.collection('place_reports').deleteMany({
           userId: { $in: [userId, friendId] },
         }),
@@ -516,8 +517,8 @@ describe('RouteDeck Backend End-to-End Tests (MongoDB)', () => {
           reviewCount: 900,
           shortDescription: 'Portuguese fort with a lighthouse',
           media: [
-            { url: 'https://img.test/a.jpg', caption: 'Walls', order: 2 },
-            { url: 'https://img.test/b.jpg', caption: 'Lighthouse', isCover: true, order: 1 },
+            { url: 'https://img.test/a.jpg', caption: 'Walls', credit: '© E2E', order: 2 },
+            { url: 'https://img.test/b.jpg', caption: 'Lighthouse', credit: '© E2E', isCover: true, order: 1 },
           ],
           // Tuesday only, 10:00–12:00 (2027-01-12 is a Tuesday)
           openingHours: { weekly: weekly(['TUE'], '10:00', '12:00'), note: 'Last entry 11:30' },
@@ -540,7 +541,7 @@ describe('RouteDeck Backend End-to-End Tests (MongoDB)', () => {
       const p = detail.body.data;
       expect(p.status).toBe('ACTIVE');
       expect(p.openingHours.timezone).toBe('Asia/Kolkata');
-      expect(p.media[0]).toMatchObject({ url: 'https://img.test/b.jpg', isCover: true, order: 1 });
+      expect(p.media[0]).toMatchObject({ url: 'https://img.test/b.jpg', credit: '© E2E', isCover: true, order: 1 });
       expect(p.images[0]).toBe('https://img.test/b.jpg');
       expect(p.entryFee).toMatchObject({ isFree: false, prices: [{ label: 'Adult', amount: 50, currency: 'INR' }] });
       expect(p.visitDuration).toEqual({ minMinutes: 45, maxMinutes: 90 });
@@ -1091,6 +1092,87 @@ describe('RouteDeck Backend End-to-End Tests (MongoDB)', () => {
         .expect(400);
       expect(res.body.error.details[0].field).toBe('category');
       expect(res.body.error.details[0].message).toContain('MUSEUM');
+    });
+  });
+
+  describe('9. Place editor: uploads and stricter contact checks (C1)', () => {
+    /** A PNG header that claims the given size (enough for the type and size checks). */
+    const png = (w: number, h: number) => {
+      const b = Buffer.alloc(64);
+      Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]).copy(b, 0);
+      b.writeUInt32BE(13, 8);
+      b.write('IHDR', 12, 'ascii');
+      b.writeUInt32BE(w, 16);
+      b.writeUInt32BE(h, 20);
+      return b;
+    };
+
+    it('Editors upload photos; type and size are checked from the bytes; the image is served publicly', async () => {
+      const up = await request(app.getHttpServer())
+        .post('/api/v1/admin/media')
+        .set('Authorization', `Bearer ${editorToken}`)
+        .attach('file', png(1200, 800), { filename: `e2e-${runId}-ok.png`, contentType: 'image/png' })
+        .expect(201);
+      expect(up.body.data).toMatchObject({ width: 1200, height: 800, contentType: 'image/png' });
+      expect(up.body.data.url).toMatch(/\/api\/v1\/media\/[\w-]+\.png$/);
+
+      const path = new URL(up.body.data.url).pathname;
+      const img = await request(app.getHttpServer()).get(path).expect(200);
+      expect(img.headers['content-type']).toBe('image/png');
+      expect(img.headers['cache-control']).toContain('immutable');
+
+      const small = await request(app.getHttpServer())
+        .post('/api/v1/admin/media')
+        .set('Authorization', `Bearer ${editorToken}`)
+        .attach('file', png(300, 200), { filename: `e2e-${runId}-small.png`, contentType: 'image/png' })
+        .expect(400);
+      expect(small.body.message).toContain('at least 600x400');
+
+      await request(app.getHttpServer())
+        .post('/api/v1/admin/media')
+        .set('Authorization', `Bearer ${editorToken}`)
+        .attach('file', Buffer.from('not really an image, just text pretending'), {
+          filename: `e2e-${runId}-fake.jpg`,
+          contentType: 'image/jpeg',
+        })
+        .expect(400);
+      await request(app.getHttpServer())
+        .post('/api/v1/admin/media')
+        .set('Authorization', `Bearer ${userToken}`)
+        .attach('file', png(1200, 800), { filename: `e2e-${runId}-user.png`, contentType: 'image/png' })
+        .expect(403);
+    });
+
+    it('Photos need a credit; phone must be international; links must be https', async () => {
+      const put = (body: any) =>
+        request(app.getHttpServer())
+          .put(`/api/v1/admin/places/${secondPlaceId}`)
+          .set('Authorization', `Bearer ${editorToken}`)
+          .send(body);
+      const noCredit = await put({ media: [{ url: 'https://img.test/c.jpg' }] }).expect(400);
+      expect(JSON.stringify(noCredit.body)).toContain('credit');
+      const phone = await put({ contactInfo: { phone: '562 222 6431' } }).expect(400);
+      expect(JSON.stringify(phone.body)).toContain('international format');
+      const http = await put({ contactInfo: { website: 'http://insecure.test' }, bookingUrl: 'http://tickets.test' }).expect(400);
+      expect(JSON.stringify(http.body)).toContain('https');
+
+      const ok = await put({
+        media: [{ url: 'https://img.test/c.jpg', credit: 'CC BY 4.0 Jane', isCover: true }],
+        contactInfo: { phone: '+1 (415) 555-0100', website: 'https://cafe.test' },
+        bookingUrl: 'https://tickets.cafe.test/book',
+        openingHours: {
+          weekly: [
+            { day: 'MON', periods: [{ open: '08:00', close: '12:00' }, { open: '16:00', close: '23:30' }] },
+            { day: 'TUE', closed: true },
+          ],
+          specialDays: [{ date: '2027-01-26', closed: true, note: 'Republic Day' }],
+          note: 'Kitchen closes 30 min early',
+        },
+        address: null,
+      }).expect(200);
+      expect(ok.body.data.contactInfo).toEqual({ phone: '+1 (415) 555-0100', website: 'https://cafe.test' });
+      expect(ok.body.data.openingHours.weekly[0].periods).toHaveLength(2);
+      expect(ok.body.data.openingHours.specialDays[0]).toMatchObject({ date: '2027-01-26', closed: true });
     });
   });
 

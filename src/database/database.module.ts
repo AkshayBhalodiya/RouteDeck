@@ -55,6 +55,7 @@ import {
 } from './schemas/search-session.schema';
 
 import { MasterDataItem, MasterDataItemSchema } from './schemas/master-data.schema';
+import { MediaFile, MediaFileSchema } from './schemas/media-file.schema';
 
 const MODELS = [
   { name: User.name, schema: UserSchema },
@@ -78,6 +79,7 @@ const MODELS = [
   { name: SearchSession.name, schema: SearchSessionSchema },
   { name: PlaceReport.name, schema: PlaceReportSchema },
   { name: MasterDataItem.name, schema: MasterDataItemSchema },
+  { name: MediaFile.name, schema: MediaFileSchema },
 ];
 
 @Global()
