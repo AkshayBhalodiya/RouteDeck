@@ -39,6 +39,8 @@ import {
   PlaceDocument,
   toAdminPlace,
 } from '../../database/schemas/place.schema';
+import { MasterDataKind } from '../../database/schemas/master-data.schema';
+import { MASTER_FIELD, MasterDataService } from '../master-data/master-data.service';
 import {
   CreatePlaceDto,
   ListPlacesQueryDto,
@@ -97,7 +99,25 @@ export class PlacesService {
     private readonly destinationModel: Model<DestinationDocument>,
     @InjectModel(ItineraryItem.name)
     private readonly itineraryItemModel: Model<ItineraryItemDocument>,
+    private readonly masterData: MasterDataService,
   ) {}
+
+  /** Category, tags and facilities must be active master data values (existing ones may stay). */
+  private async checkMasterValues(
+    set: Record<string, any>,
+    existing?: PlaceDocument,
+    errors: FieldError[] = [],
+  ) {
+    const checks: [MasterDataKind, string[], string[]][] = [];
+    if (set.category) checks.push([MasterDataKind.CATEGORY, [set.category], existing ? [existing.category] : []]);
+    if (set.tags) checks.push([MasterDataKind.TAG, set.tags, existing?.tags || []]);
+    if (set.facilities) checks.push([MasterDataKind.FACILITY, set.facilities, existing?.facilities || []]);
+    for (const [kind, values, keep] of checks) {
+      const msg = await this.masterData.check(kind, values, keep);
+      if (msg) errors.push({ field: MASTER_FIELD[kind], message: msg });
+    }
+    if (errors.length) throw fieldErrors(errors);
+  }
 
   // ==================== READ ====================
 
@@ -411,8 +431,7 @@ export class PlacesService {
     }
     if (set.lastVerifiedAt) set.lastVerifiedAt = new Date(set.lastVerifiedAt);
 
-    if (errors.length) throw fieldErrors(errors);
-    return { set, unset };
+    return { set, unset, errors };
   }
 
   async create(
@@ -431,7 +450,8 @@ export class PlacesService {
       throw new ConflictException('Place with this slug already exists');
     }
 
-    const { set } = this.prepareWrite(dto, dest.timezone);
+    const { set, errors } = this.prepareWrite(dto, dest.timezone);
+    await this.checkMasterValues(set, undefined, errors);
     const publishState = opts.publishState || PlacePublishState.DRAFT;
     const now = new Date();
     const created = await this.placeModel.create({
@@ -470,7 +490,8 @@ export class PlacesService {
     const dest = await this.destinationModel.findById(destId).select('timezone').exec();
     if (!dest) throw new NotFoundException('Destination not found');
 
-    const { set, unset } = this.prepareWrite(dto, dest.timezone, existing);
+    const { set, unset, errors } = this.prepareWrite(dto, dest.timezone, existing);
+    await this.checkMasterValues(set, existing, errors);
     const touched = [...Object.keys(set), ...Object.keys(unset)];
 
     const lat = dto.latitude ?? existing.latitude;

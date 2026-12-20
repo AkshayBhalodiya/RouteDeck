@@ -54,6 +54,8 @@ import {
   SearchSessionSchema,
 } from './schemas/search-session.schema';
 
+import { MasterDataItem, MasterDataItemSchema } from './schemas/master-data.schema';
+
 const MODELS = [
   { name: User.name, schema: UserSchema },
   { name: UserPreference.name, schema: UserPreferenceSchema },
@@ -75,6 +77,7 @@ const MODELS = [
   { name: AuditLog.name, schema: AuditLogSchema },
   { name: SearchSession.name, schema: SearchSessionSchema },
   { name: PlaceReport.name, schema: PlaceReportSchema },
+  { name: MasterDataItem.name, schema: MasterDataItemSchema },
 ];
 
 @Global()

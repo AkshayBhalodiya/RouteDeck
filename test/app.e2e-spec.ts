@@ -48,6 +48,8 @@ describe('RouteDeck Backend End-to-End Tests (MongoDB)', () => {
 
   const editorEmail = `e2e.editor.${runId}@routedeck.test`;
   let editorToken = '';
+  let secondPlaceId = '';
+  const richPlaceIdForMaster = () => secondPlaceId;
 
   /** New admin places start as DRAFT; publish them so the public API can see them. */
   const publishPlace = (id: string) =>
@@ -86,6 +88,9 @@ describe('RouteDeck Backend End-to-End Tests (MongoDB)', () => {
         }),
         connection.collection('places').deleteMany({
           slug: { $regex: `^e2e-baga-${runId}` },
+        }),
+        connection.collection('place_master_data').deleteMany({
+          value: { $regex: `^E2E_${runId}` },
         }),
         connection.collection('place_reports').deleteMany({
           userId: { $in: [userId, friendId] },
@@ -894,6 +899,7 @@ describe('RouteDeck Backend End-to-End Tests (MongoDB)', () => {
         })
         .expect(201);
       draftId = res.body.data.id;
+      secondPlaceId = draftId;
       expect(res.body.data.publishState).toBe('DRAFT');
 
       await request(app.getHttpServer()).get(`/api/v1/places/${draftId}`).expect(404);
@@ -992,6 +998,99 @@ describe('RouteDeck Backend End-to-End Tests (MongoDB)', () => {
         .expect(200);
       expect(filtered.body.data.length).toBeGreaterThanOrEqual(2);
       expect(filtered.body.data.every((l: any) => l.targetType === 'PLACE')).toBe(true);
+    });
+  });
+
+  describe('8. Master data: categories, tags & facilities (C4)', () => {
+    const tagValue = `E2E_${runId}_STREET_FOOD`;
+    let tagId = '';
+    const admin = (r: request.Test) => r.set('Authorization', `Bearer ${adminToken}`);
+
+    it('Built-in values are seeded and editors can read but not write', async () => {
+      const list = await request(app.getHttpServer())
+        .get('/api/v1/admin/master-data?kind=TAG&withUsage=true')
+        .set('Authorization', `Bearer ${editorToken}`)
+        .expect(200);
+      const history = list.body.data.find((t: any) => t.value === 'HISTORY');
+      expect(history).toMatchObject({ kind: 'TAG', label: 'History', active: true });
+      expect(history.usageCount).toBeGreaterThanOrEqual(1);
+      await request(app.getHttpServer())
+        .post('/api/v1/admin/master-data')
+        .set('Authorization', `Bearer ${editorToken}`)
+        .send({ kind: 'TAG', label: 'Nope' })
+        .expect(403);
+    });
+
+    it('Admin adds a tag with an icon; it feeds /meta/place-enums and places can use it', async () => {
+      const created = await admin(request(app.getHttpServer()).post('/api/v1/admin/master-data'))
+        .send({ kind: 'TAG', value: tagValue, label: 'Street food', icon: '🍢' })
+        .expect(201);
+      tagId = created.body.data.id;
+      expect(created.body.data).toMatchObject({ value: tagValue, active: true });
+      await admin(request(app.getHttpServer()).post('/api/v1/admin/master-data'))
+        .send({ kind: 'TAG', value: tagValue, label: 'Again' })
+        .expect(409);
+
+      const meta = await request(app.getHttpServer()).get('/api/v1/meta/place-enums').expect(200);
+      expect(meta.body.data.tags).toContainEqual({ value: tagValue, label: 'Street food', icon: '🍢' });
+
+      await admin(request(app.getHttpServer()).put(`/api/v1/admin/places/${placeId}`))
+        .send({ tags: [tagValue] })
+        .expect(200);
+      const filtered = await request(app.getHttpServer())
+        .get(`/api/v1/destinations/${destinationId}/places?tags=${tagValue}`)
+        .expect(200);
+      expect(filtered.body.data.map((p: any) => p.id)).toEqual([placeId]);
+    });
+
+    it('A turned-off tag is hidden from the app and rejected for new use, but existing places keep it', async () => {
+      await admin(request(app.getHttpServer()).put(`/api/v1/admin/master-data/${tagId}`))
+        .send({ active: false, label: 'Street food stalls' })
+        .expect(200);
+      const meta = await request(app.getHttpServer()).get('/api/v1/meta/place-enums').expect(200);
+      expect(meta.body.data.tags.map((t: any) => t.value)).not.toContain(tagValue);
+
+      // The place that already has it can still be saved with it.
+      await admin(request(app.getHttpServer()).put(`/api/v1/admin/places/${placeId}`))
+        .send({ tags: [tagValue, 'BEACH'] })
+        .expect(200);
+      // Another place can't start using it.
+      const res = await admin(request(app.getHttpServer()).put(`/api/v1/admin/places/${richPlaceIdForMaster()}`))
+        .send({ tags: [tagValue] })
+        .expect(400);
+      expect(res.body.error.details[0]).toMatchObject({ field: 'tags' });
+      expect(res.body.error.details[0].message).toContain('turned off');
+
+      // In use, so it can't be deleted.
+      await admin(request(app.getHttpServer()).delete(`/api/v1/admin/master-data/${tagId}`)).expect(409);
+      await admin(request(app.getHttpServer()).put(`/api/v1/admin/places/${placeId}`))
+        .send({ tags: ['BEACH'] })
+        .expect(200);
+      await admin(request(app.getHttpServer()).delete(`/api/v1/admin/master-data/${tagId}`)).expect(200);
+
+      const audit = await admin(
+        request(app.getHttpServer()).get(`/api/v1/admin/audit-logs?targetType=MASTER_DATA&targetId=${tagId}`),
+      ).expect(200);
+      expect(audit.body.data.map((l: any) => l.action)).toEqual([
+        'MASTER_DATA_DELETED',
+        'MASTER_DATA_UPDATED',
+        'MASTER_DATA_CREATED',
+      ]);
+    });
+
+    it('Unknown categories are rejected with the allowed list', async () => {
+      const res = await admin(request(app.getHttpServer()).post('/api/v1/admin/places'))
+        .send({
+          destinationId,
+          name: 'E2E Unknown Category',
+          slug: `e2e-baga-${runId}-unknown`,
+          category: 'SPACEPORT',
+          latitude: 15,
+          longitude: 74,
+        })
+        .expect(400);
+      expect(res.body.error.details[0].field).toBe('category');
+      expect(res.body.error.details[0].message).toContain('MUSEUM');
     });
   });
 

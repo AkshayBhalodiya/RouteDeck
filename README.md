@@ -87,6 +87,26 @@ admin console's Users tab or with `PATCH /api/v1/admin/users/:id/role`.
 state changes, the changed fields as `changes: [{ field, from, to }]`. `GET /api/v1/admin/audit-logs` accepts
 `targetType`, `targetId`, `actorId`, `action` and `q` (searches email, action and target name).
 
+## Master data: categories, tags and facilities
+
+Place categories, tags and facilities are managed in the admin console's **Master Data** tab (Admin only). Each value
+has a `value` code (UPPER_SNAKE_CASE, stored on places, can't change), a `label`, an optional `icon` (an emoji or an
+icon name the app maps to its own icon set), `active` and `sortOrder`. The built-in values are created on first start;
+admin edits are never overwritten.
+
+- `GET /api/v1/meta/place-enums` returns the **active** values in sort order as `{ value, label, icon? }`.
+  The response is cached for up to an hour, so changes can take that long to reach the app.
+- New places, edits and imports must use active values (400 with the allowed list otherwise). A place that already has a
+  value that was turned off can keep it.
+- A value used by any place can't be deleted (409); turn it off instead.
+
+| Endpoint | Who |
+| --- | --- |
+| `GET /api/v1/admin/master-data?kind=CATEGORY\|TAG\|FACILITY&withUsage=true` | Admin, Editor |
+| `POST /api/v1/admin/master-data` `{ kind, label, value?, icon?, active?, sortOrder? }` | Admin |
+| `PUT /api/v1/admin/master-data/:id` `{ label?, icon?, active?, sortOrder? }` | Admin |
+| `DELETE /api/v1/admin/master-data/:id` | Admin |
+
 ## Place details
 
 `GET /api/v1/places/:id` returns the place plus these optional sections. **A section that has no data is left out of the
@@ -111,8 +131,8 @@ Times are `HH:mm` in the place's `openingHours.timezone` (the destination's time
 is earlier than `open` runs past midnight. The app works out "open now" itself. Places deleted in the admin
 (`INACTIVE`) return 404.
 
-`GET /api/v1/meta/place-enums` (public, cacheable for an hour) returns `[{ value, label }]` lists for `categories`, `tags`,
-`facilities`, `timeOfDay`, `days`, `statuses`, `reportTypes`, `itineraryItemTypes` and `months`.
+`GET /api/v1/meta/place-enums` (public, cacheable for an hour) returns `[{ value, label }]` lists (categories, tags and
+facilities also carry `icon` when one is set) for `categories`, `tags`, `facilities`, `timeOfDay`, `days`, `statuses`, `reportTypes`, `itineraryItemTypes` and `months`.
 
 ### Place lists
 
