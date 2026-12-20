@@ -1,7 +1,8 @@
 import { Injectable } from '@nestjs/common';
 import { InjectModel } from '@nestjs/mongoose';
 import { Model } from 'mongoose';
-import { EntityStatus } from '../../common/enums';
+import { EntityStatus, PUBLIC_PLACE_STATUSES } from '../../common/enums';
+import { escapeRegex } from '../../common/utils/validation.util';
 import {
   Destination,
   DestinationDocument,
@@ -30,7 +31,7 @@ export class SearchService {
     const limit = params.limit || 20;
     const skip = (page - 1) * limit;
 
-    const regex = q ? { $regex: q, $options: 'i' } : null;
+    const regex = q ? { $regex: escapeRegex(q), $options: 'i' } : null;
 
     let destinations: any[] = [];
     let places: any[] = [];
@@ -60,7 +61,7 @@ export class SearchService {
     }
 
     if (type === 'ALL' || type === 'PLACE') {
-      const placeFilter: Record<string, any> = { status: EntityStatus.ACTIVE };
+      const placeFilter: Record<string, any> = { status: { $in: PUBLIC_PLACE_STATUSES } };
       if (regex) {
         placeFilter.$or = [{ name: regex }, { description: regex }];
       }
@@ -94,7 +95,7 @@ export class SearchService {
     if (!trimmed) {
       return { suggestions: [] };
     }
-    const regex = { $regex: trimmed, $options: 'i' };
+    const regex = { $regex: escapeRegex(trimmed), $options: 'i' };
 
     const [dests, places] = await Promise.all([
       this.destinationModel
@@ -103,7 +104,7 @@ export class SearchService {
         .limit(5)
         .exec(),
       this.placeModel
-        .find({ status: EntityStatus.ACTIVE, name: regex })
+        .find({ status: { $in: PUBLIC_PLACE_STATUSES }, name: regex })
         .sort({ rating: -1 })
         .limit(5)
         .exec(),

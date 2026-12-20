@@ -9,7 +9,7 @@ import {
   Put,
 } from '@nestjs/common';
 import { ApiBearerAuth, ApiOperation, ApiTags } from '@nestjs/swagger';
-import { CurrentUser, ResponseMessage } from '../../common/decorators';
+import { CurrentUser, Public, ResponseMessage } from '../../common/decorators';
 import {
   CreateItineraryDayDto,
   CreateItineraryItemDto,
@@ -66,6 +66,17 @@ export class ItineraryController {
     return this.itineraryService.deleteDay(userId, tripId, dayId);
   }
 
+  @Post('days/:dayId/duplicate')
+  @ResponseMessage('Itinerary day duplicated successfully')
+  @ApiOperation({ summary: 'Duplicate a day (with its items) right after the original' })
+  duplicateDay(
+    @CurrentUser('id') userId: string,
+    @Param('id') tripId: string,
+    @Param('dayId') dayId: string,
+  ) {
+    return this.itineraryService.duplicateDay(userId, tripId, dayId);
+  }
+
   @Post('items')
   @ResponseMessage('Itinerary item added successfully')
   @ApiOperation({ summary: 'Add an activity/item to an itinerary day' })
@@ -89,6 +100,17 @@ export class ItineraryController {
     return this.itineraryService.updateItem(userId, tripId, itemId, dto);
   }
 
+  @Post('items/:itemId/duplicate')
+  @ResponseMessage('Itinerary item duplicated successfully')
+  @ApiOperation({ summary: 'Duplicate an item right after the original' })
+  duplicateItem(
+    @CurrentUser('id') userId: string,
+    @Param('id') tripId: string,
+    @Param('itemId') itemId: string,
+  ) {
+    return this.itineraryService.duplicateItem(userId, tripId, itemId);
+  }
+
   @Delete('items/:itemId')
   @ResponseMessage('Itinerary item deleted successfully')
   @ApiOperation({ summary: 'Delete an itinerary item' })
@@ -109,5 +131,33 @@ export class ItineraryController {
     @Body() dto: ReorderItineraryDto,
   ) {
     return this.itineraryService.reorder(userId, tripId, dto);
+  }
+
+  @Get('share')
+  @ResponseMessage('Share link retrieved successfully')
+  @ApiOperation({ summary: 'Get (or create) a public read-only link to this itinerary' })
+  getShareLink(@CurrentUser('id') userId: string, @Param('id') tripId: string) {
+    return this.itineraryService.getShareLink(userId, tripId);
+  }
+
+  @Delete('share')
+  @ResponseMessage('Share link turned off')
+  @ApiOperation({ summary: 'Turn off the public read-only link' })
+  revokeShareLink(@CurrentUser('id') userId: string, @Param('id') tripId: string) {
+    return this.itineraryService.revokeShareLink(userId, tripId);
+  }
+}
+
+@ApiTags('Itinerary')
+@Controller('shared/itineraries')
+export class SharedItineraryController {
+  constructor(private readonly itineraryService: ItineraryService) {}
+
+  @Public()
+  @Get(':token')
+  @ResponseMessage('Shared itinerary retrieved successfully')
+  @ApiOperation({ summary: 'Public read-only view of a shared itinerary' })
+  getShared(@Param('token') token: string) {
+    return this.itineraryService.getSharedItinerary(token);
   }
 }

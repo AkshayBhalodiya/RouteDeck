@@ -1,7 +1,7 @@
 import { BadRequestException, Injectable } from '@nestjs/common';
 import { InjectModel } from '@nestjs/mongoose';
 import { plainToInstance } from 'class-transformer';
-import { validate } from 'class-validator';
+import { validate, ValidationError } from 'class-validator';
 import * as ExcelJS from 'exceljs';
 import { Model } from 'mongoose';
 import {
@@ -10,6 +10,9 @@ import {
   InvitationStatus,
   ItineraryItemType,
   PlaceCategory,
+  PlaceFacility,
+  PlaceStatus,
+  PlaceTag,
   TripRole,
   TripStatus,
 } from '../../common/enums';
@@ -34,6 +37,7 @@ import { Trip, TripDocument } from '../../database/schemas/trip.schema';
 import { User, UserDocument } from '../../database/schemas/user.schema';
 import { CreateDestinationDto } from '../destinations/dto/destinations.dto';
 import { CreatePlaceDto } from '../places/dto/places.dto';
+import { PlacesService } from '../places/places.service';
 
 export type ImportEntity = 'destinations' | 'places' | 'trips' | 'itineraries';
 
@@ -104,10 +108,23 @@ const COLUMNS: Record<ImportEntity, Record<string, string[]>> = {
     longitude: ['longitude', 'lng', 'lon', 'long'],
     images: ['images', 'imageurls', 'image', 'imageurl', 'gallery'],
     rating: ['rating'],
+    reviewCount: ['reviewcount', 'reviews'],
+    shortDescription: ['shortdescription', 'summary', 'tagline'],
+    tags: ['tags'],
+    facilities: ['facilities', 'amenities'],
+    tips: ['tips'],
+    rules: ['rules'],
+    isFree: ['isfree', 'free', 'freeentry'],
+    minVisitMinutes: ['minvisitminutes', 'visitminminutes', 'mindurationminutes'],
+    maxVisitMinutes: ['maxvisitminutes', 'visitmaxminutes', 'maxdurationminutes'],
     openingHours: ['openinghours', 'hours', 'timings'],
     website: ['website', 'url'],
-    contactInfo: ['contactinfo', 'contact', 'phone'],
+    phone: ['phone', 'contactphone'],
+    email: ['email', 'contactemail'],
+    contactInfo: ['contactinfo', 'contact'],
+    bookingUrl: ['bookingurl', 'tickets', 'ticketurl'],
     status: ['status'],
+    statusNote: ['statusnote'],
   },
   trips: {
     name: ['name', 'tripname', 'trip'],
@@ -180,10 +197,23 @@ const TEMPLATE_SAMPLES: Record<ImportEntity, Record<string, any>[]> = {
       longitude: 73.7517,
       images: 'https://cdn.example.com/baga-1.jpg|https://cdn.example.com/baga-2.jpg',
       rating: 4.4,
+      reviewCount: 3200,
+      shortDescription: 'Lively beach known for water sports and shacks',
+      tags: 'BEACH|WATER_SPORTS|NIGHTLIFE',
+      facilities: 'PARKING|RESTROOM|FOOD_INSIDE',
+      tips: 'Visit early to avoid crowds|Carry sunscreen',
+      rules: '',
+      isFree: 'TRUE',
+      minVisitMinutes: 60,
+      maxVisitMinutes: 180,
       openingHours: 'Open 24 hours',
       website: '',
+      phone: '',
+      email: '',
       contactInfo: '',
+      bookingUrl: '',
       status: 'ACTIVE',
+      statusNote: '',
     },
     {
       name: 'Fort Aguada',
@@ -197,10 +227,23 @@ const TEMPLATE_SAMPLES: Record<ImportEntity, Record<string, any>[]> = {
       longitude: 73.7735,
       images: '',
       rating: 4.5,
-      openingHours: '{"mon-sun":"09:30-18:00"}',
+      reviewCount: 1800,
+      shortDescription: '17th-century Portuguese fort with a lighthouse',
+      tags: 'HISTORY|ARCHITECTURE|PHOTOGRAPHY|SUNSET',
+      facilities: 'PARKING|RESTROOM',
+      tips: 'Best at sunset',
+      rules: 'No drones',
+      isFree: 'FALSE',
+      minVisitMinutes: 45,
+      maxVisitMinutes: 90,
+      openingHours: '{"weekly":[{"day":"MON","periods":[{"open":"09:30","close":"18:00"}]},{"day":"TUE","periods":[{"open":"09:30","close":"18:00"}]}],"note":"Last entry 17:30"}',
       website: '',
+      phone: '+91 832 000 0000',
+      email: '',
       contactInfo: '',
+      bookingUrl: '',
       status: 'ACTIVE',
+      statusNote: '',
     },
   ],
   trips: [
@@ -287,6 +330,7 @@ export class AdminImportService {
     private readonly dayModel: Model<ItineraryDayDocument>,
     @InjectModel(ItineraryItem.name)
     private readonly itemModel: Model<ItineraryItemDocument>,
+    private readonly placesService: PlacesService,
   ) {}
 
   // ==================== TEMPLATES ====================
@@ -370,8 +414,18 @@ export class AdminImportService {
         { col: 'latitude / longitude', note: 'Required numbers.' },
         { col: 'images', note: 'Optional. Multiple URLs separated by | or ;' },
         { col: 'rating', note: 'Optional. 0 to 5.' },
-        { col: 'openingHours', note: 'Optional. Plain text (e.g. "09:00-18:00") or a JSON object.' },
-        { col: 'status', note: `Optional. ${Object.values(EntityStatus).join(', ')}` },
+        { col: 'reviewCount', note: 'Optional whole number.' },
+        { col: 'shortDescription', note: 'Optional. One line, up to 200 characters.' },
+        { col: 'tags', note: `Optional. Separate with |. One of: ${Object.values(PlaceTag).join(', ')}` },
+        { col: 'facilities', note: `Optional. Separate with |. One of: ${Object.values(PlaceFacility).join(', ')}` },
+        { col: 'tips / rules', note: 'Optional. Separate items with |' },
+        { col: 'isFree', note: 'Optional. TRUE/FALSE. Detailed prices can be added in the admin API.' },
+        { col: 'minVisitMinutes / maxVisitMinutes', note: 'Optional. Typical visit length in minutes.' },
+        { col: 'openingHours', note: 'Optional. Plain text (saved as a note) or JSON: {"weekly":[{"day":"MON","periods":[{"open":"09:00","close":"18:00"}]}],"note":"..."}' },
+        { col: 'phone / email', note: 'Optional contact details.' },
+        { col: 'bookingUrl', note: 'Optional ticket/booking link.' },
+        { col: 'status', note: `Optional. ${Object.values(PlaceStatus).join(', ')} (INACTIVE hides the place)` },
+        { col: 'statusNote', note: 'Optional, e.g. "Closed for restoration till 15 Jan".' },
       ];
     }
     if (entity === 'trips') {
@@ -804,7 +858,7 @@ export class AdminImportService {
               throw new Error('openingHours is not valid JSON');
             }
           } else {
-            openingHours = { text: hours };
+            openingHours = { note: hours };
           }
         }
 
@@ -822,18 +876,46 @@ export class AdminImportService {
             ? imagesStr.split(/[|;\n]/).map((x) => x.trim()).filter(Boolean)
             : undefined,
           rating: this.num(r.rating, 'rating'),
+          reviewCount: this.num(r.reviewCount, 'reviewCount'),
+          shortDescription: this.str(r.shortDescription),
+          tags: this.enumList(r.tags, PlaceTag, 'tags'),
+          facilities: this.enumList(r.facilities, PlaceFacility, 'facilities'),
+          tips: this.list(r.tips),
+          rules: this.list(r.rules),
+          entryFee: (() => {
+            const free = this.bool(r.isFree, 'isFree');
+            return free === undefined ? undefined : { isFree: free };
+          })(),
+          visitDuration: (() => {
+            const min = this.num(r.minVisitMinutes, 'minVisitMinutes');
+            const max = this.num(r.maxVisitMinutes, 'maxVisitMinutes');
+            if (min === undefined && max === undefined) return undefined;
+            return {
+              ...(min !== undefined ? { minMinutes: min } : {}),
+              ...(max !== undefined ? { maxMinutes: max } : {}),
+            };
+          })(),
           openingHours,
           website: this.str(r.website),
-          contactInfo: this.str(r.contactInfo),
-          status: this.enumVal(r.status, EntityStatus, 'status'),
+          contactInfo: (() => {
+            const c: Record<string, string> = {};
+            const legacy = this.str(r.contactInfo);
+            if (legacy) c[/@/.test(legacy) ? 'email' : 'phone'] = legacy;
+            const phone = this.str(r.phone);
+            const email = this.str(r.email);
+            if (phone) c.phone = phone;
+            if (email) c.email = email;
+            return Object.keys(c).length ? c : undefined;
+          })(),
+          bookingUrl: this.str(r.bookingUrl),
+          status: this.enumVal(r.status, PlaceStatus, 'status'),
+          statusNote: this.str(r.statusNote),
         };
         Object.keys(payload).forEach((k) => payload[k] === undefined && delete payload[k]);
 
         const dto = plainToInstance(CreatePlaceDto, payload);
         const errors = await validate(dto, { whitelist: true, forbidNonWhitelisted: true });
-        if (errors.length) {
-          throw new Error(errors.flatMap((e) => Object.values(e.constraints || {})).join('; '));
-        }
+        if (errors.length) throw new Error(this.flattenErrors(errors).join('; '));
 
         if (seenSlugs.has(slug)) {
           results.push({ row: rowNum, status: 'skipped', label, message: `duplicate slug "${slug}" earlier in file` });
@@ -851,11 +933,9 @@ export class AdminImportService {
           continue;
         }
 
-        const created = await this.placeModel.create({
-          ...payload,
-          location: { type: 'Point', coordinates: [payload.longitude, payload.latitude] },
-        });
-        results.push({ row: rowNum, status: 'created', label, id: created._id });
+        // Same path as the admin API, so media, entry fee and hours are normalized identically.
+        const created: any = await this.placesService.create(dto);
+        results.push({ row: rowNum, status: 'created', label, id: created.id });
       } catch (err: any) {
         results.push({ row: rowNum, status: 'error', label, message: this.errMsg(err) });
       }
@@ -1140,8 +1220,37 @@ export class AdminImportService {
     return this.summarize('itineraries', dryRun, results);
   }
 
+  /** class-validator errors, including nested ones, as "path: message" strings. */
+  private flattenErrors(errors: ValidationError[], prefix = ''): string[] {
+    return errors.flatMap((e) => {
+      const path = prefix ? `${prefix}.${e.property}` : e.property;
+      const own = Object.values(e.constraints || {}).map((m) => (prefix ? `${path}: ${m}` : m));
+      return [...own, ...this.flattenErrors(e.children || [], path)];
+    });
+  }
+
+  private list(v: CellValue | undefined): string[] | undefined {
+    const s = this.str(v);
+    if (!s) return undefined;
+    const items = s.split(/[|;\n]/).map((x) => x.trim()).filter(Boolean);
+    return items.length ? items : undefined;
+  }
+
+  private enumList<T extends Record<string, string>>(
+    v: CellValue | undefined,
+    e: T,
+    field: string,
+  ): T[keyof T][] | undefined {
+    const items = this.list(v);
+    return items?.map((item) => this.enumVal(item, e, field)!);
+  }
+
   private errMsg(err: any): string {
     if (err?.code === 11000) return 'duplicate record already exists';
+    const details = err?.getResponse?.()?.details;
+    if (Array.isArray(details) && details.length) {
+      return details.map((d: any) => d.message || String(d)).join('; ');
+    }
     if (err?.name === 'ValidationError' && err.errors) {
       return Object.values(err.errors)
         .map((e: any) => e.message)

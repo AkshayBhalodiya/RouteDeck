@@ -144,6 +144,24 @@ async function seed() {
       longitude: 73.7736,
       rating: 4.4,
       images: [],
+      // Sample of the richer place details (all optional).
+      shortDescription: 'Portuguese sea fort with a lighthouse and sunset views',
+      reviewCount: 1800,
+      tags: ['HISTORY', 'ARCHITECTURE', 'VIEWPOINT', 'SUNSET'],
+      facilities: ['PARKING', 'RESTROOM'],
+      tips: ['Go late afternoon for the sunset', 'Carry water, there is little shade'],
+      rules: ['No drones'],
+      visitDuration: { minMinutes: 45, maxMinutes: 90 },
+      bestTimeToVisit: { timeOfDay: ['EVENING'], months: [11, 12, 1, 2], note: 'Cooler and dry in winter' },
+      entryFee: { isFree: false, prices: [{ label: 'Adult', amount: 50, currency: 'INR' }] },
+      openingHours: {
+        timezone: 'Asia/Kolkata',
+        weekly: ['MON', 'TUE', 'WED', 'THU', 'FRI', 'SAT', 'SUN'].map((day) => ({
+          day,
+          periods: [{ open: '09:30', close: '18:00' }],
+        })),
+        note: 'Sample hours, check before visiting',
+      },
     },
     {
       destinationId: goaId,
@@ -168,6 +186,27 @@ async function seed() {
       longitude: 2.2945,
       rating: 4.8,
       images: [],
+      shortDescription: 'Iron lattice tower with city views from three levels',
+      reviewCount: 25000,
+      tags: ['LANDMARK', 'ARCHITECTURE', 'VIEWPOINT', 'ROMANTIC'],
+      facilities: ['ELEVATOR', 'RESTROOM', 'FOOD_INSIDE', 'GIFT_SHOP'],
+      visitDuration: { minMinutes: 90, maxMinutes: 180 },
+      bestTimeToVisit: { timeOfDay: ['MORNING', 'NIGHT'] },
+      entryFee: {
+        isFree: false,
+        prices: [
+          { label: 'Adult, lift to top', amount: 35, currency: 'EUR' },
+          { label: 'Youth (12-24), lift to top', amount: 17, currency: 'EUR' },
+        ],
+        note: 'Sample prices, check before visiting',
+      },
+      openingHours: {
+        timezone: 'Europe/Paris',
+        weekly: ['MON', 'TUE', 'WED', 'THU', 'FRI', 'SAT', 'SUN'].map((day) => ({
+          day,
+          periods: [{ open: '09:30', close: '23:45' }],
+        })),
+      },
     },
   ];
 

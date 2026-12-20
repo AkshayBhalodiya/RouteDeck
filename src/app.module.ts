@@ -23,6 +23,7 @@ import { HealthModule } from './modules/health/health.module';
 import { HotelsModule } from './modules/hotels/hotels.module';
 import { ItineraryModule } from './modules/itinerary/itinerary.module';
 import { MapsModule } from './modules/maps/maps.module';
+import { MetaModule } from './modules/meta/meta.module';
 import { NotificationsModule } from './modules/notifications/notifications.module';
 import { PlacesModule } from './modules/places/places.module';
 import { PreferencesModule } from './modules/preferences/preferences.module';
@@ -63,6 +64,7 @@ import { WeatherModule } from './modules/weather/weather.module';
     PreferencesModule,
     DestinationsModule,
     PlacesModule,
+    MetaModule,
     SearchModule,
     SavedItemsModule,
     TripMembersModule,

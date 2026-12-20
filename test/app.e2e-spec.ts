@@ -77,6 +77,9 @@ describe('RouteDeck Backend End-to-End Tests (MongoDB)', () => {
         connection.collection('places').deleteMany({
           slug: { $regex: `^e2e-baga-${runId}` },
         }),
+        connection.collection('place_reports').deleteMany({
+          userId: { $in: [userId, friendId] },
+        }),
         tripId
           ? connection.collection('trips').deleteMany({ _id: tripId as any })
           : Promise.resolve(),
@@ -454,6 +457,388 @@ describe('RouteDeck Backend End-to-End Tests (MongoDB)', () => {
       expect(summary.body.data.totalBudget).toBe(30000);
       expect(summary.body.data.totalSpent).toBe(8500.5);
       expect(summary.body.data.remainingBudget).toBe(21499.5);
+    });
+  });
+
+  describe('6. Place details, filters, enums, itinerary v2 & reports', () => {
+    let richPlaceId = '';
+    let closedPlaceId = '';
+    let day2Id = '';
+    let day3Id = '';
+
+    const weekly = (days: string[], open = '09:00', close = '17:00') =>
+      ['MON', 'TUE', 'WED', 'THU', 'FRI', 'SAT', 'SUN'].map((day) =>
+        days.includes(day)
+          ? { day, periods: [{ open, close }] }
+          : { day, closed: true },
+      );
+
+    it('GET /api/v1/meta/place-enums -> lists categories, tags, facilities, days', async () => {
+      const res = await request(app.getHttpServer())
+        .get('/api/v1/meta/place-enums')
+        .expect(200);
+      const d = res.body.data;
+      expect(d.categories.some((c: any) => c.value === 'BEACH' && c.label)).toBe(true);
+      expect(d.tags.some((t: any) => t.value === 'SUNSET')).toBe(true);
+      expect(d.facilities.some((f: any) => f.value === 'PARKING')).toBe(true);
+      expect(d.days.map((x: any) => x.value)).toEqual(['MON', 'TUE', 'WED', 'THU', 'FRI', 'SAT', 'SUN']);
+      expect(d.statuses.map((x: any) => x.value)).not.toContain('INACTIVE');
+    });
+
+    it('Admin creates a rich place; GET /places/:id returns the new fields', async () => {
+      const res = await request(app.getHttpServer())
+        .post('/api/v1/admin/places')
+        .set('Authorization', `Bearer ${adminToken}`)
+        .send({
+          destinationId,
+          name: 'E2E Fort Aguada',
+          slug: `e2e-baga-${runId}-fort`,
+          category: PlaceCategory.HISTORICAL_PLACE,
+          latitude: 15.4925,
+          longitude: 73.7737,
+          rating: 4.4,
+          reviewCount: 900,
+          shortDescription: 'Portuguese fort with a lighthouse',
+          media: [
+            { url: 'https://img.test/a.jpg', caption: 'Walls', order: 2 },
+            { url: 'https://img.test/b.jpg', caption: 'Lighthouse', isCover: true, order: 1 },
+          ],
+          // Tuesday only, 10:00–12:00 (2027-01-12 is a Tuesday)
+          openingHours: { weekly: weekly(['TUE'], '10:00', '12:00'), note: 'Last entry 11:30' },
+          entryFee: { prices: [{ label: 'Adult', amount: 50, currency: 'inr' }] },
+          visitDuration: { minMinutes: 45, maxMinutes: 90 },
+          bestTimeToVisit: { timeOfDay: ['MORNING'], months: [11, 12, 1] },
+          tags: ['HISTORY', 'VIEWPOINT'],
+          facilities: ['PARKING'],
+          tips: ['Carry water'],
+          contactInfo: { phone: '+91 832 000 0000', website: 'https://fort.test' },
+          lastVerifiedAt: '2026-12-01',
+        })
+        .expect(201);
+      richPlaceId = res.body.data.id;
+
+      const detail = await request(app.getHttpServer())
+        .get(`/api/v1/places/${richPlaceId}`)
+        .expect(200);
+      const p = detail.body.data;
+      expect(p.status).toBe('ACTIVE');
+      expect(p.openingHours.timezone).toBe('Asia/Kolkata');
+      expect(p.media[0]).toMatchObject({ url: 'https://img.test/b.jpg', isCover: true, order: 1 });
+      expect(p.images[0]).toBe('https://img.test/b.jpg');
+      expect(p.entryFee).toMatchObject({ isFree: false, prices: [{ label: 'Adult', amount: 50, currency: 'INR' }] });
+      expect(p.visitDuration).toEqual({ minMinutes: 45, maxMinutes: 90 });
+      expect(p.contactInfo.phone).toBe('+91 832 000 0000');
+      expect(p.ticketRequired).toBeUndefined();
+
+      // The older place has none of the optional sections, so they are left out.
+      const plain = await request(app.getHttpServer()).get(`/api/v1/places/${placeId}`).expect(200);
+      expect(plain.body.data.media).toBeUndefined();
+      expect(plain.body.data.openingHours).toBeUndefined();
+      expect(plain.body.data.entryFee).toBeUndefined();
+    });
+
+    it('Admin place validation returns clear field errors', async () => {
+      const res = await request(app.getHttpServer())
+        .post('/api/v1/admin/places')
+        .set('Authorization', `Bearer ${adminToken}`)
+        .send({
+          destinationId,
+          name: 'E2E Bad',
+          slug: `e2e-baga-${runId}-bad`,
+          category: PlaceCategory.MUSEUM,
+          latitude: 15,
+          longitude: 74,
+          tags: ['NOT_A_TAG'],
+          visitDuration: { minMinutes: 90, maxMinutes: 30 },
+        })
+        .expect(400);
+      expect(JSON.stringify(res.body)).toContain('tags');
+    });
+
+    it('Admin creates a temporarily closed free place', async () => {
+      const res = await request(app.getHttpServer())
+        .post('/api/v1/admin/places')
+        .set('Authorization', `Bearer ${adminToken}`)
+        .send({
+          destinationId,
+          name: 'E2E Closed Museum',
+          slug: `e2e-baga-${runId}-museum`,
+          category: PlaceCategory.MUSEUM,
+          latitude: 15.5,
+          longitude: 73.8,
+          rating: 3.9,
+          status: 'TEMPORARILY_CLOSED',
+          statusNote: 'Renovation until March',
+          entryFee: { isFree: true },
+          visitDuration: { minMinutes: 30, maxMinutes: 60 },
+          tags: ['HISTORY'],
+          openingHours: { weekly: weekly(['MON', 'TUE', 'WED']) },
+        })
+        .expect(201);
+      closedPlaceId = res.body.data.id;
+    });
+
+    it('Destination places: summaries, filters and sorting', async () => {
+      const base = `/api/v1/destinations/${destinationId}/places`;
+      const all = await request(app.getHttpServer()).get(base).expect(200);
+      const fort = all.body.data.find((p: any) => p.id === richPlaceId);
+      expect(fort).toEqual({
+        id: richPlaceId,
+        name: 'E2E Fort Aguada',
+        category: PlaceCategory.HISTORICAL_PLACE,
+        status: 'ACTIVE',
+        coverImage: { url: 'https://img.test/b.jpg', caption: 'Lighthouse' },
+        rating: 4.4,
+        isFree: false,
+        visitDuration: { minMinutes: 45, maxMinutes: 90 },
+      });
+      expect(all.body.data[0].rating).toBeGreaterThanOrEqual(all.body.data[1].rating);
+
+      const ids = async (qs: string) =>
+        (await request(app.getHttpServer()).get(`${base}?${qs}`).expect(200)).body.data.map((p: any) => p.id);
+
+      expect(await ids('tags=HISTORY')).toEqual(expect.arrayContaining([richPlaceId, closedPlaceId]));
+      expect(await ids('tags=VIEWPOINT,SUNSET')).toEqual([richPlaceId]);
+      expect(await ids('isFree=true')).toEqual([closedPlaceId]);
+      expect(await ids('openOn=TUE')).toEqual([richPlaceId]); // the closed museum is excluded
+      expect(await ids('openOn=MON')).toEqual([]);
+      expect(await ids('maxDurationMinutes=40')).toEqual([closedPlaceId]);
+      expect((await ids('sort=popularity'))[0]).toBe(richPlaceId);
+
+      const near = await ids('sort=distance&latitude=15.4925&longitude=73.7737');
+      expect(near[0]).toBe(richPlaceId);
+
+      const bad = await request(app.getHttpServer()).get(`${base}?sort=distance`).expect(400);
+      expect(bad.body.error.details.map((d: any) => d.field)).toContain('latitude');
+      await request(app.getHttpServer()).get(`${base}?openOn=FUNDAY`).expect(400);
+
+      const search = await request(app.getHttpServer())
+        .get('/api/v1/places/search?q=Fort&tags=HISTORY')
+        .expect(200);
+      expect(search.body.data.map((p: any) => p.id)).toEqual([richPlaceId]);
+    });
+
+    it('Itinerary: add item from placeId only, with warnings and validation', async () => {
+      const d2 = await request(app.getHttpServer())
+        .post(`/api/v1/trips/${tripId}/itinerary/days`)
+        .set('Authorization', `Bearer ${userToken}`)
+        .send({ dayNumber: 2, date: '2027-01-12', title: 'Forts' })
+        .expect(201);
+      day2Id = d2.body.data.id;
+
+      const outside = await request(app.getHttpServer())
+        .post(`/api/v1/trips/${tripId}/itinerary/days`)
+        .set('Authorization', `Bearer ${userToken}`)
+        .send({ dayNumber: 9, date: '2027-02-01', title: 'Too late' })
+        .expect(400);
+      expect(outside.body.error.details[0].field).toBe('date');
+
+      const auto = await request(app.getHttpServer())
+        .post(`/api/v1/trips/${tripId}/itinerary/items`)
+        .set('Authorization', `Bearer ${userToken}`)
+        .send({ dayId: day2Id, placeId: richPlaceId, startTime: '10:00' })
+        .expect(201);
+      expect(auto.body.data).toMatchObject({
+        type: ItineraryItemType.PLACE,
+        name: 'E2E Fort Aguada',
+        latitude: 15.4925,
+        longitude: 73.7737,
+        durationMinutes: 90,
+        endTime: '11:30',
+        order: 1,
+      });
+      expect(auto.body.data.warnings).toEqual([]);
+
+      // Overlaps the fort visit and ends after it closes at 12:00.
+      const late = await request(app.getHttpServer())
+        .post(`/api/v1/trips/${tripId}/itinerary/items`)
+        .set('Authorization', `Bearer ${userToken}`)
+        .send({ dayId: day2Id, placeId: richPlaceId, startTime: '11:00', endTime: '13:00' })
+        .expect(201);
+      const codes = late.body.data.warnings.map((w: any) => w.code);
+      expect(codes).toEqual(expect.arrayContaining(['TIME_OVERLAP', 'OUTSIDE_HOURS']));
+
+      const closed = await request(app.getHttpServer())
+        .post(`/api/v1/trips/${tripId}/itinerary/items`)
+        .set('Authorization', `Bearer ${userToken}`)
+        .send({ dayId: day2Id, placeId: closedPlaceId, startTime: '14:00', order: 1 })
+        .expect(201);
+      expect(closed.body.data.order).toBe(1);
+      expect(closed.body.data.warnings[0]).toMatchObject({ code: 'PLACE_CLOSED', itemId: closed.body.data.id });
+
+      const badTime = await request(app.getHttpServer())
+        .post(`/api/v1/trips/${tripId}/itinerary/items`)
+        .set('Authorization', `Bearer ${userToken}`)
+        .send({ dayId: day2Id, name: 'Nap', startTime: '15:00', endTime: '14:00' })
+        .expect(400);
+      expect(badTime.body.error.details).toEqual([{ field: 'endTime', message: 'endTime must be later than startTime' }]);
+
+      const noName = await request(app.getHttpServer())
+        .post(`/api/v1/trips/${tripId}/itinerary/items`)
+        .set('Authorization', `Bearer ${userToken}`)
+        .send({ dayId: day2Id })
+        .expect(400);
+      expect(noName.body.error.details[0].field).toBe('name');
+
+      const itin = await request(app.getHttpServer())
+        .get(`/api/v1/trips/${tripId}/itinerary`)
+        .set('Authorization', `Bearer ${userToken}`)
+        .expect(200);
+      expect(itin.body.data.warnings.length).toBeGreaterThanOrEqual(3);
+      const day2 = itin.body.data.days.find((d: any) => d.id === day2Id);
+      expect(day2.items.map((i: any) => i.order)).toEqual([1, 2, 3]);
+    });
+
+    it('Itinerary: move items between days (PUT and PATCH moves) and duplicate', async () => {
+      // PUT: move item1 (day 1) to day 2, position 1
+      const moved = await request(app.getHttpServer())
+        .put(`/api/v1/trips/${tripId}/itinerary/items/${item1Id}`)
+        .set('Authorization', `Bearer ${userToken}`)
+        .send({ dayId: day2Id, order: 1 })
+        .expect(200);
+      expect(moved.body.data).toMatchObject({ dayId: day2Id, order: 1 });
+
+      // PATCH moves: send it back to day 1 at the end
+      const re = await request(app.getHttpServer())
+        .patch(`/api/v1/trips/${tripId}/itinerary/reorder`)
+        .set('Authorization', `Bearer ${userToken}`)
+        .send({ moves: [{ itemId: item1Id, dayId, order: 5 }] })
+        .expect(200);
+      const d1 = re.body.data.days.find((d: any) => d.id === dayId);
+      const d2 = re.body.data.days.find((d: any) => d.id === day2Id);
+      expect(d1.items.map((i: any) => i.id)).toEqual([item2Id, item1Id]);
+      expect(d2.items.map((i: any) => i.order)).toEqual([1, 2, 3]);
+
+      const badMove = await request(app.getHttpServer())
+        .patch(`/api/v1/trips/${tripId}/itinerary/reorder`)
+        .set('Authorization', `Bearer ${userToken}`)
+        .send({ moves: [{ itemId: 'nope', dayId, order: 1 }] })
+        .expect(400);
+      expect(badMove.body.error.details[0].field).toBe('moves.0.itemId');
+
+      const dupItem = await request(app.getHttpServer())
+        .post(`/api/v1/trips/${tripId}/itinerary/items/${item2Id}/duplicate`)
+        .set('Authorization', `Bearer ${userToken}`)
+        .expect(201);
+      expect(dupItem.body.data).toMatchObject({ dayId, name: 'Lunch Shack', order: 2 });
+
+      const dupDay = await request(app.getHttpServer())
+        .post(`/api/v1/trips/${tripId}/itinerary/days/${dayId}/duplicate`)
+        .set('Authorization', `Bearer ${userToken}`)
+        .expect(201);
+      expect(dupDay.body.data.dayNumber).toBe(2);
+      expect(dupDay.body.data.items.length).toBe(3);
+      day3Id = dupDay.body.data.id;
+
+      const itin = await request(app.getHttpServer())
+        .get(`/api/v1/trips/${tripId}/itinerary`)
+        .set('Authorization', `Bearer ${userToken}`)
+        .expect(200);
+      expect(itin.body.data.days.map((d: any) => [d.id, d.dayNumber])).toEqual([
+        [dayId, 1],
+        [day3Id, 2],
+        [day2Id, 3],
+      ]);
+    });
+
+    it('Itinerary: deleting a day renumbers the later days', async () => {
+      const res = await request(app.getHttpServer())
+        .delete(`/api/v1/trips/${tripId}/itinerary/days/${day3Id}`)
+        .set('Authorization', `Bearer ${userToken}`)
+        .expect(200);
+      expect(res.body.data.days).toEqual([
+        { id: dayId, dayNumber: 1 },
+        { id: day2Id, dayNumber: 2 },
+      ]);
+    });
+
+    it('Itinerary share link: public read-only view, then revoke', async () => {
+      await request(app.getHttpServer())
+        .get(`/api/v1/trips/${tripId}/itinerary/share`)
+        .set('Authorization', `Bearer ${friendToken}`) // friend is EDITOR
+        .expect(200);
+      const share = await request(app.getHttpServer())
+        .get(`/api/v1/trips/${tripId}/itinerary/share`)
+        .set('Authorization', `Bearer ${userToken}`)
+        .expect(200);
+      const { token, url } = share.body.data;
+      expect(url).toContain(`/api/v1/shared/itineraries/${token}`);
+
+      const trip = await request(app.getHttpServer())
+        .get(`/api/v1/trips/${tripId}`)
+        .set('Authorization', `Bearer ${userToken}`)
+        .expect(200);
+      expect(trip.body.data.shareToken).toBeUndefined();
+
+      const pub = await request(app.getHttpServer())
+        .get(`/api/v1/shared/itineraries/${token}`)
+        .expect(200);
+      expect(pub.body.data.trip.name).toBe('E2E Goa Trip');
+      expect(pub.body.data.trip.destination.name).toBe('E2E Goa');
+      expect(pub.body.data.days.length).toBe(2);
+      expect(pub.body.data.members).toBeUndefined();
+
+      await request(app.getHttpServer())
+        .delete(`/api/v1/trips/${tripId}/itinerary/share`)
+        .set('Authorization', `Bearer ${userToken}`)
+        .expect(200);
+      await request(app.getHttpServer()).get(`/api/v1/shared/itineraries/${token}`).expect(404);
+    });
+
+    it('Place reports: login required, validation, duplicate and admin review', async () => {
+      const url = `/api/v1/places/${richPlaceId}/reports`;
+      await request(app.getHttpServer()).post(url).send({ type: 'WRONG_HOURS' }).expect(401);
+
+      const other = await request(app.getHttpServer())
+        .post(url)
+        .set('Authorization', `Bearer ${userToken}`)
+        .send({ type: 'OTHER' })
+        .expect(400);
+      expect(other.body.error.details[0].field).toBe('message');
+
+      await request(app.getHttpServer())
+        .post(url)
+        .set('Authorization', `Bearer ${userToken}`)
+        .send({ type: 'BAD_TYPE' })
+        .expect(400);
+
+      const ok = await request(app.getHttpServer())
+        .post(url)
+        .set('Authorization', `Bearer ${userToken}`)
+        .send({ type: 'WRONG_HOURS', message: 'Opens at 9 now' })
+        .expect(201);
+      expect(ok.body.data.status).toBe('OPEN');
+
+      await request(app.getHttpServer())
+        .post(url)
+        .set('Authorization', `Bearer ${userToken}`)
+        .send({ type: 'WRONG_HOURS', message: 'again' })
+        .expect(409);
+
+      await request(app.getHttpServer())
+        .get('/api/v1/admin/place-reports')
+        .set('Authorization', `Bearer ${userToken}`)
+        .expect(403);
+      const list = await request(app.getHttpServer())
+        .get(`/api/v1/admin/place-reports?placeId=${richPlaceId}`)
+        .set('Authorization', `Bearer ${adminToken}`)
+        .expect(200);
+      expect(list.body.data[0]).toMatchObject({ id: ok.body.data.id, placeName: 'E2E Fort Aguada' });
+
+      const resolved = await request(app.getHttpServer())
+        .patch(`/api/v1/admin/place-reports/${ok.body.data.id}`)
+        .set('Authorization', `Bearer ${adminToken}`)
+        .send({ status: 'RESOLVED', adminNote: 'Hours updated' })
+        .expect(200);
+      expect(resolved.body.data.status).toBe('RESOLVED');
+    });
+
+    it('Inactive places return 404', async () => {
+      await request(app.getHttpServer())
+        .delete(`/api/v1/admin/places/${closedPlaceId}`)
+        .set('Authorization', `Bearer ${adminToken}`)
+        .expect(200);
+      await request(app.getHttpServer()).get(`/api/v1/places/${closedPlaceId}`).expect(404);
     });
   });
 

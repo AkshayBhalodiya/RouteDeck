@@ -1,6 +1,7 @@
 import { Prop, Schema, SchemaFactory } from '@nestjs/mongoose';
 import { Document } from 'mongoose';
-import { EntityStatus, PlaceCategory } from '../../common/enums';
+import { PlaceCategory, PlaceStatus } from '../../common/enums';
+import { normalizePlaceOutput } from './place-normalize';
 import { generateUuid } from '../../common/utils/crypto.util';
 import { baseSchemaOptions } from './schema-options';
 
@@ -31,6 +32,9 @@ export class Place {
   @Prop({ type: String, default: '' })
   description: string;
 
+  @Prop({ type: String, default: undefined })
+  shortDescription?: string;
+
   @Prop({ type: String, default: null })
   address: string | null;
 
@@ -53,20 +57,60 @@ export class Place {
   })
   location: { type: 'Point'; coordinates: [number, number] };
 
+  /** Legacy list of image URLs. Kept in sync with `media` for older app versions. */
   @Prop({ type: [String], default: [] })
   images: string[];
+
+  /** [{ url, caption, credit, isCover, order }] */
+  @Prop({ type: [Object], default: undefined })
+  media?: Record<string, any>[];
 
   @Prop({ type: Number, default: null, min: 0, max: 5 })
   rating: number | null;
 
+  /** { timezone, weekly: [{ day, closed, periods: [{ open, close }] }], specialDays, note } */
   @Prop({ type: Object, default: null })
   openingHours: Record<string, any> | null;
+
+  /** { isFree, prices: [{ label, amount, currency }], note } */
+  @Prop({ type: Object, default: undefined })
+  entryFee?: Record<string, any>;
+
+  /** { minMinutes, maxMinutes } */
+  @Prop({ type: Object, default: undefined })
+  visitDuration?: Record<string, any>;
+
+  /** { timeOfDay: TimeOfDay[], months: number[], note } */
+  @Prop({ type: Object, default: undefined })
+  bestTimeToVisit?: Record<string, any>;
+
+  @Prop({ type: [String], default: undefined, index: true })
+  tags?: string[];
+
+  @Prop({ type: [String], default: undefined })
+  facilities?: string[];
+
+  @Prop({ type: [String], default: undefined })
+  tips?: string[];
+
+  @Prop({ type: [String], default: undefined })
+  rules?: string[];
 
   @Prop({ type: String, default: null })
   website: string | null;
 
-  @Prop({ type: String, default: null })
-  contactInfo: string | null;
+  /** { phone, email, website }. Older documents may hold a plain string. */
+  @Prop({ type: Object, default: null })
+  contactInfo: Record<string, any> | string | null;
+
+  @Prop({ type: String, default: undefined })
+  bookingUrl?: string;
+
+  @Prop({ type: Number, default: undefined, min: 0, index: true })
+  reviewCount?: number;
+
+  @Prop({ type: Date, default: undefined })
+  lastVerifiedAt?: Date;
 
   @Prop({ type: String, default: null })
   provider: string | null;
@@ -76,11 +120,14 @@ export class Place {
 
   @Prop({
     type: String,
-    enum: EntityStatus,
-    default: EntityStatus.ACTIVE,
+    enum: PlaceStatus,
+    default: PlaceStatus.ACTIVE,
     index: true,
   })
-  status: EntityStatus;
+  status: PlaceStatus;
+
+  @Prop({ type: String, default: undefined })
+  statusNote?: string;
 
   createdAt?: Date;
   updatedAt?: Date;
@@ -89,6 +136,7 @@ export class Place {
 export const PlaceSchema = SchemaFactory.createForClass(Place);
 PlaceSchema.index({ location: '2dsphere' });
 PlaceSchema.index({ name: 'text', description: 'text' });
+PlaceSchema.index({ 'entryFee.isFree': 1 });
 
 // Fields that places no longer have. Older documents may still store them
 // (until `npm run migrate:remove-place-fields` is run), so keep them out of
@@ -106,7 +154,8 @@ for (const key of ['toJSON', 'toObject'] as const) {
     transform: (doc: any, ret: any, opts: any) => {
       const out = base.transform(doc, ret, opts);
       REMOVED_PLACE_FIELDS.forEach((f) => delete out[f]);
-      return out;
+      // API shape (legacy conversion, media/images sync) only for JSON output.
+      return key === 'toJSON' ? normalizePlaceOutput(out) : out;
     },
   });
 }
