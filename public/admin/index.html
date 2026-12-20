@@ -95,6 +95,11 @@
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M20.59 13.41l-7.17 7.17a2 2 0 0 1-2.83 0L2 12V2h10l8.59 8.59a2 2 0 0 1 0 2.82z"/><line x1="7" y1="7" x2="7.01" y2="7"/></svg>
             Master Data
           </button>
+          <button class="nav-btn" data-tab="reports">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M4 15s1-1 4-1 5 2 8 2 4-1 4-1V3s-1 1-4 1-5-2-8-2-4 1-4 1z"/><line x1="4" y1="22" x2="4" y2="15"/></svg>
+            User reports
+            <span id="nav-reports-count" class="nav-count hidden"></span>
+          </button>
         </nav>
 
         <div class="nav-section-label" data-admin-only>Operations</div>
@@ -162,6 +167,7 @@
             <div class="stat-card"><div><div class="stat-label">Destinations</div><div id="stat-destinations" class="stat-value">0</div></div><span class="stat-icon icon-sky">D</span></div>
             <div class="stat-card"><div><div class="stat-label">Places</div><div id="stat-places" class="stat-value">0</div></div><span class="stat-icon icon-emerald">P</span></div>
             <div class="stat-card"><div><div class="stat-label">Places in review</div><div id="stat-places-review" class="stat-value">0</div></div><span class="stat-icon icon-sky">R</span></div>
+            <div class="stat-card stat-card-link" data-goto-tab="reports" title="Open the user reports queue"><div><div class="stat-label">Open user reports</div><div id="stat-reports-open" class="stat-value">0</div></div><span class="stat-icon icon-rose">!</span></div>
             <div class="stat-card"><div><div class="stat-label">Draft places</div><div id="stat-places-draft" class="stat-value">0</div></div><span class="stat-icon icon-amber">D</span></div>
             <div class="stat-card"><div><div class="stat-label">Active Trips</div><div id="stat-trips" class="stat-value">0</div></div><span class="stat-icon icon-amber">T</span></div>
             <div class="stat-card"><div><div class="stat-label">AI Jobs</div><div id="stat-ai" class="stat-value">0</div></div><span class="stat-icon icon-indigo">AI</span></div>
@@ -232,6 +238,32 @@
             </table>
           </div>
           <div class="pager" id="places-pager"></div>
+        </section>
+
+        <!-- User Reports Tab (C5) -->
+        <section id="tab-reports" class="tab-panel hidden">
+          <div class="page-header">
+            <div>
+              <h2>User reports</h2>
+              <p class="page-desc">Problems that app users reported about places. Open the place, fix it, then resolve the report, or dismiss it if nothing was wrong.</p>
+            </div>
+            <div class="toolbar">
+              <div class="segmented" id="reports-status-switch" role="tablist" aria-label="Report status">
+                <button type="button" class="seg-btn active" data-report-status="OPEN" role="tab">Open</button>
+                <button type="button" class="seg-btn" data-report-status="RESOLVED" role="tab">Resolved</button>
+                <button type="button" class="seg-btn" data-report-status="DISMISSED" role="tab">Dismissed</button>
+                <button type="button" class="seg-btn" data-report-status="" role="tab">All</button>
+              </div>
+            </div>
+          </div>
+          <div class="quality-bar" id="reports-type-filter" aria-label="Filter by report type"></div>
+          <div class="card card-table table-wrap">
+            <table>
+              <thead><tr><th>Reported</th><th>Place</th><th>Problem</th><th>Message</th><th>Reported by</th><th>Status</th><th>Actions</th></tr></thead>
+              <tbody id="reports-body"></tbody>
+            </table>
+          </div>
+          <div class="pager" id="reports-pager"></div>
         </section>
 
         <!-- Master Data Tab -->
@@ -445,6 +477,7 @@
         </div>
       </div>
       <div id="pe-review-note" class="pe-review-note hidden"></div>
+      <div id="pe-report-note" class="pe-report-note hidden"></div>
       <form id="place-form" class="pe-body" novalidate>
         <nav class="pe-tabs" id="pe-tabs" role="tablist" aria-label="Place sections"></nav>
         <div class="pe-panels" id="pe-panels"></div>
@@ -572,6 +605,23 @@
         </div>
       </form>
       <div id="import-results"></div>
+    </div>
+  </div>
+
+  <div id="report-close-modal" class="modal-backdrop hidden">
+    <div class="modal" style="max-width: 520px;">
+      <div class="modal-header">
+        <h3 id="report-close-title">Resolve report</h3>
+        <button id="close-report-close-modal" class="btn btn-secondary btn-sm">Close</button>
+      </div>
+      <form id="report-close-form">
+        <div id="report-close-summary" class="report-summary"></div>
+        <div class="form-group">
+          <label for="report-close-note">Note (optional, only staff see it)</label>
+          <textarea id="report-close-note" rows="3" maxlength="1000" placeholder="What was fixed, or why nothing needed fixing"></textarea>
+        </div>
+        <button type="submit" id="report-close-submit" class="btn btn-primary btn-full">Resolve</button>
+      </form>
     </div>
   </div>
 

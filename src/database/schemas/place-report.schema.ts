@@ -33,6 +33,10 @@ export class PlaceReport {
   @Prop({ type: Date, default: null })
   resolvedAt: Date | null;
 
+  /** Staff user who resolved or dismissed the report. */
+  @Prop({ type: String, default: null })
+  resolvedBy: string | null;
+
   createdAt?: Date;
   updatedAt?: Date;
 }

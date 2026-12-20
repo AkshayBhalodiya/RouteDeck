@@ -168,7 +168,11 @@ async function peLoadLists() {
 }
 
 /** Opens the editor: openPlaceModal() for a new place, openPlaceModal(id) to edit. */
-async function openPlaceModal(placeOrId = null) {
+/**
+ * Opens the editor. opts.tab picks the first tab; opts.report (from the user reports queue)
+ * shows the report above the form and offers to resolve it after saving.
+ */
+async function openPlaceModal(placeOrId = null, opts = {}) {
   const id = typeof placeOrId === 'string' ? placeOrId : placeOrId?.id || '';
   try {
     await peLoadLists();
@@ -184,7 +188,8 @@ async function openPlaceModal(placeOrId = null) {
   }
   pe.dirty = false;
   pe.errors = [];
-  pe.tab = 'basic';
+  pe.tab = PE_SECTIONS.some(([k]) => k === opts.tab) ? opts.tab : 'basic';
+  pe.report = opts.report && pe.place ? opts.report : null;
   peRenderShell();
   $('place-modal').classList.remove('hidden');
 }
@@ -201,6 +206,12 @@ function peRenderShell() {
   const note = $('pe-review-note');
   note.classList.toggle('hidden', !p?.reviewNote);
   note.textContent = p?.reviewNote ? `Note from the reviewer: ${p.reviewNote}` : '';
+  const rep = $('pe-report-note');
+  rep.classList.toggle('hidden', !pe.report);
+  rep.innerHTML = pe.report
+    ? `<strong>User report: ${escapeHtml(REPORT_TYPES[pe.report.type]?.label || pe.report.type)}</strong>${pe.report.message ? ` · ${escapeHtml(pe.report.message)}` : ''}
+       <span class="pe-report-meta">${escapeHtml(new Date(pe.report.createdAt).toLocaleDateString())}. After you save, you can resolve the report.</span>`
+    : '';
 
   $('pe-verify').classList.toggle('hidden', !p);
   $('pe-save-submit').classList.toggle('hidden', state !== 'DRAFT');
@@ -1011,6 +1022,11 @@ async function peSave(then = null) {
     $('place-modal').classList.add('hidden');
     showToast(msg);
     loadPlaces();
+    if (pe.report && pe.report.status === 'OPEN') {
+      const report = pe.report;
+      pe.report = null;
+      openReportCloseModal(report, 'RESOLVED');
+    }
   } catch (err) {
     showToast(err.message, true);
   } finally {
@@ -1022,6 +1038,7 @@ async function peSave(then = null) {
 function peClose() {
   if (pe.dirty && !confirm('Close without saving your changes?')) return;
   pe.dirty = false;
+  pe.report = null;
   $('place-modal').classList.add('hidden');
 }
 

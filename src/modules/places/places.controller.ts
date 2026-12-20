@@ -6,6 +6,7 @@ import { UserRole } from '../../common/enums';
 import {
   CreatePlaceReportDto,
   ListPlaceReportsQueryDto,
+  PlaceReportsSummaryQueryDto,
   UpdatePlaceReportDto,
 } from './dto/place-report.dto';
 import { PlaceReportsService } from './place-reports.service';
@@ -95,10 +96,21 @@ export class AdminPlaceReportsController {
     return this.reportsService.list(query);
   }
 
+  @Get('summary')
+  @ResponseMessage('Place report counts retrieved')
+  @ApiOperation({ summary: 'Report counts per status, and per type for one status (OPEN by default)' })
+  summary(@Query() query: PlaceReportsSummaryQueryDto) {
+    return this.reportsService.summary(query.status);
+  }
+
   @Patch(':reportId')
   @ResponseMessage('Place report updated')
-  @ApiOperation({ summary: 'Resolve, dismiss or reopen a place report' })
-  update(@Param('reportId') reportId: string, @Body() dto: UpdatePlaceReportDto) {
-    return this.reportsService.update(reportId, dto);
+  @ApiOperation({ summary: 'Resolve, dismiss or reopen a place report. Audited on the place (Admin, Editor)' })
+  update(
+    @CurrentUser('id') actorId: string,
+    @Param('reportId') reportId: string,
+    @Body() dto: UpdatePlaceReportDto,
+  ) {
+    return this.reportsService.update(reportId, dto, actorId);
   }
 }
