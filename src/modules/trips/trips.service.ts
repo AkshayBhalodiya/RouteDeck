@@ -38,10 +38,11 @@ import {
 } from './dto/trips.dto';
 import { TripAccessService } from './trip-access.service';
 import {
-  expireStalePlanningTrips,
-  expiryStatus,
-  syncTripExpiry,
-} from './trip-expiry';
+  advanceTripStatuses,
+  dateStatus,
+  statusAfterDateChange,
+  syncTripStatus,
+} from './trip-date-status';
 
 @Injectable()
 export class TripsService {
@@ -108,7 +109,7 @@ export class TripsService {
       budgetAmount: dto.budget?.amount ?? 0,
       budgetCurrency: (dto.budget?.currency || dest.localCurrency || 'USD').toUpperCase(),
       travelersCount: dto.travelersCount || 1,
-      status: expiryStatus(TripStatus.PLANNING, dto.startDate),
+      status: dateStatus(TripStatus.PLANNING, dto.startDate, dto.endDate),
     });
 
     await this.tripMemberModel.create({
@@ -131,7 +132,7 @@ export class TripsService {
       .find({ userId, invitationStatus: InvitationStatus.ACCEPTED })
       .exec();
     const tripIds = memberships.map((m) => m.tripId);
-    await expireStalePlanningTrips(this.tripModel, { _id: { $in: tripIds } });
+    await advanceTripStatuses(this.tripModel, { _id: { $in: tripIds } });
 
     const filter: Record<string, any> = {
       _id: { $in: tripIds },
@@ -159,7 +160,7 @@ export class TripsService {
 
   async getById(userId: string, tripId: string) {
     const { trip } = await this.tripAccess.assertTripAccess(tripId, userId);
-    await syncTripExpiry(trip);
+    await syncTripStatus(trip);
     return this.formatTrip(trip);
   }
 
@@ -177,10 +178,14 @@ export class TripsService {
     if (dto.description !== undefined) trip.description = dto.description;
     if (dto.travelersCount !== undefined)
       trip.travelersCount = dto.travelersCount;
+    const datesChanged = newStart !== trip.startDate || newEnd !== trip.endDate;
     trip.startDate = newStart;
     trip.endDate = newEnd;
-    // Moving the start date can expire a planning trip, or bring an expired one back to planning.
-    trip.status = expiryStatus(trip.status, newStart);
+    // New dates can expire a planning trip, bring an expired one back, or move
+    // Upcoming / Ongoing / Completed to match the calendar.
+    trip.status = datesChanged
+      ? statusAfterDateChange(trip.status, newStart, newEnd)
+      : dateStatus(trip.status, newStart, newEnd);
 
     await trip.save();
     return this.formatTrip(trip);
@@ -195,7 +200,7 @@ export class TripsService {
       TripRole.OWNER,
       TripRole.EDITOR,
     ]);
-    trip.status = expiryStatus(dto.status, trip.startDate);
+    trip.status = dateStatus(dto.status, trip.startDate, trip.endDate);
     await trip.save();
     return this.formatTrip(trip);
   }
@@ -287,10 +292,10 @@ export class TripsService {
     return this.formatTrip(duplicated);
   }
 
-  /** Hourly sweep; trips are also expired when they are read, for hosts where cron does not run. */
+  /** Hourly sweep; trips are also updated when they are read, for hosts where cron does not run. */
   @Cron(CronExpression.EVERY_HOUR)
-  async expirePlanningTrips() {
-    const n = await expireStalePlanningTrips(this.tripModel);
-    if (n) this.logger.log(`Marked ${n} planning trip(s) expired`);
+  async advanceStatusesByDate() {
+    const n = await advanceTripStatuses(this.tripModel);
+    if (n) this.logger.log(`Moved ${n} trip(s) to their date-based status`);
   }
 }
