@@ -1597,7 +1597,7 @@ describe('RouteDeck Backend End-to-End Tests (MongoDB)', () => {
     });
   });
 
-  describe('13. Planning trips whose start date has passed become EXPIRED', () => {
+  describe('13. Trip statuses follow the calendar', () => {
     const made: string[] = [];
     const ymd = (offsetDays: number) =>
       new Date(Date.now() + offsetDays * 86400000).toISOString().slice(0, 10);
@@ -1621,18 +1621,18 @@ describe('RouteDeck Backend End-to-End Tests (MongoDB)', () => {
       expect((await createTrip(ymd(0), ymd(2))).status).toBe('PLANNING');
     });
 
-    it('a PLANNING trip is EXPIRED when read after its start date passes; other statuses are kept', async () => {
+    it('a PLANNING trip is EXPIRED when read after its start date passes; a CANCELLED one is kept', async () => {
       const planning = await createTrip(ymd(5), ymd(7));
-      const upcoming = await createTrip(ymd(5), ymd(7));
+      const cancelled = await createTrip(ymd(5), ymd(7));
       await request(app.getHttpServer())
-        .patch(`/api/v1/trips/${upcoming.id}/status`)
+        .patch(`/api/v1/trips/${cancelled.id}/status`)
         .set('Authorization', `Bearer ${userToken}`)
-        .send({ status: 'UPCOMING' })
+        .send({ status: 'CANCELLED' })
         .expect(200);
       // Simulate time passing: move both start dates into the past directly in the DB.
       await connection
         .collection('trips')
-        .updateMany({ _id: { $in: [planning.id, upcoming.id] } as any }, { $set: { startDate: ymd(-1) } });
+        .updateMany({ _id: { $in: [planning.id, cancelled.id] } as any }, { $set: { startDate: ymd(-1) } });
 
       const list = await request(app.getHttpServer())
         .get('/api/v1/trips?status=PLANNING&limit=100')
@@ -1647,10 +1647,10 @@ describe('RouteDeck Backend End-to-End Tests (MongoDB)', () => {
       expect(one.body.data.status).toBe('EXPIRED');
 
       const other = await request(app.getHttpServer())
-        .get(`/api/v1/trips/${upcoming.id}`)
+        .get(`/api/v1/trips/${cancelled.id}`)
         .set('Authorization', `Bearer ${userToken}`)
         .expect(200);
-      expect(other.body.data.status).toBe('UPCOMING');
+      expect(other.body.data.status).toBe('CANCELLED');
     });
 
     it('moving an EXPIRED trip to a future start date puts it back in PLANNING', async () => {
@@ -1667,9 +1667,81 @@ describe('RouteDeck Backend End-to-End Tests (MongoDB)', () => {
     it('the hourly sweep expires stale planning trips without anyone reading them', async () => {
       const trip = await createTrip(ymd(4), ymd(6));
       await connection.collection('trips').updateOne({ _id: trip.id as any }, { $set: { startDate: ymd(-4) } });
-      await app.get(TripsService).expirePlanningTrips();
+      await app.get(TripsService).advanceStatusesByDate();
       const doc = await connection.collection('trips').findOne({ _id: trip.id as any });
       expect(doc?.status).toBe('EXPIRED');
+    });
+
+    const setStatus = (id: string, status: string) =>
+      request(app.getHttpServer())
+        .patch(`/api/v1/trips/${id}/status`)
+        .set('Authorization', `Bearer ${userToken}`)
+        .send({ status })
+        .expect(200);
+    const statusOf = async (id: string) =>
+      (
+        await request(app.getHttpServer())
+          .get(`/api/v1/trips/${id}`)
+          .set('Authorization', `Bearer ${userToken}`)
+          .expect(200)
+      ).body.data.status;
+    const moveDates = (id: string, start: string, end: string) =>
+      connection.collection('trips').updateOne({ _id: id as any }, { $set: { startDate: start, endDate: end } });
+
+    it('an UPCOMING trip becomes ONGOING on its start date and COMPLETED after its end date', async () => {
+      const trip = await createTrip(ymd(3), ymd(5));
+      expect((await setStatus(trip.id, 'UPCOMING')).body.data.status).toBe('UPCOMING');
+
+      await moveDates(trip.id, ymd(0), ymd(2)); // starts today
+      expect(await statusOf(trip.id)).toBe('ONGOING');
+
+      await moveDates(trip.id, ymd(-3), ymd(-1)); // ended yesterday
+      const list = await request(app.getHttpServer())
+        .get('/api/v1/trips?limit=100')
+        .set('Authorization', `Bearer ${userToken}`)
+        .expect(200);
+      expect(list.body.data.find((t: any) => t.id === trip.id).status).toBe('COMPLETED');
+    });
+
+    it('the hourly sweep also moves UPCOMING and ONGOING trips; CANCELLED and early COMPLETED are kept', async () => {
+      const up = await createTrip(ymd(3), ymd(5));
+      const on = await createTrip(ymd(3), ymd(5));
+      const cancelled = await createTrip(ymd(3), ymd(5));
+      const doneEarly = await createTrip(ymd(3), ymd(5));
+      await setStatus(up.id, 'UPCOMING');
+      await setStatus(on.id, 'ONGOING');
+      await setStatus(cancelled.id, 'CANCELLED');
+      await setStatus(doneEarly.id, 'COMPLETED');
+      await moveDates(up.id, ymd(-1), ymd(1));
+      await moveDates(on.id, ymd(-4), ymd(-2));
+      await moveDates(cancelled.id, ymd(-4), ymd(-2));
+
+      await app.get(TripsService).advanceStatusesByDate();
+      const col = connection.collection('trips');
+      expect((await col.findOne({ _id: up.id as any }))?.status).toBe('ONGOING');
+      expect((await col.findOne({ _id: on.id as any }))?.status).toBe('COMPLETED');
+      expect((await col.findOne({ _id: cancelled.id as any }))?.status).toBe('CANCELLED');
+      expect((await col.findOne({ _id: doneEarly.id as any }))?.status).toBe('COMPLETED');
+    });
+
+    it('choosing a status or editing dates lands on the one that fits the calendar', async () => {
+      const trip = await createTrip(ymd(-1), ymd(2)); // started yesterday → EXPIRED
+      expect((await setStatus(trip.id, 'UPCOMING')).body.data.status).toBe('ONGOING');
+
+      const moved = await request(app.getHttpServer())
+        .put(`/api/v1/trips/${trip.id}`)
+        .set('Authorization', `Bearer ${userToken}`)
+        .send({ startDate: ymd(20), endDate: ymd(22) })
+        .expect(200);
+      expect(moved.body.data.status).toBe('UPCOMING');
+
+      // Editing only the name leaves the status alone.
+      const renamed = await request(app.getHttpServer())
+        .put(`/api/v1/trips/${trip.id}`)
+        .set('Authorization', `Bearer ${userToken}`)
+        .send({ name: 'Renamed trip' })
+        .expect(200);
+      expect(renamed.body.data.status).toBe('UPCOMING');
     });
   });
 

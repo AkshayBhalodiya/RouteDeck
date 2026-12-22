@@ -4,7 +4,7 @@ import {
   Injectable,
   NotFoundException,
 } from '@nestjs/common';
-import { expiryStatus } from '../trips/trip-expiry';
+import { dateStatus } from '../trips/trip-date-status';
 import { InjectModel } from '@nestjs/mongoose';
 import { Model } from 'mongoose';
 import {
@@ -315,7 +315,7 @@ export class AiPlannerService {
         'USD'
       ).toUpperCase(),
       travelersCount: payload.travelersCount || 1,
-      status: expiryStatus(TripStatus.PLANNING, payload.startDate),
+      status: dateStatus(TripStatus.PLANNING, payload.startDate, payload.endDate),
     });
 
     await this.tripMemberModel.create({
