@@ -1,8 +1,10 @@
 import {
   BadRequestException,
   Injectable,
+  Logger,
   NotFoundException,
 } from '@nestjs/common';
+import { Cron, CronExpression } from '@nestjs/schedule';
 import { InjectModel } from '@nestjs/mongoose';
 import { Model } from 'mongoose';
 import { buildPaginationMeta } from '../../common/dto/pagination.dto';
@@ -35,9 +37,16 @@ import {
   UpdateTripStatusDto,
 } from './dto/trips.dto';
 import { TripAccessService } from './trip-access.service';
+import {
+  expireStalePlanningTrips,
+  expiryStatus,
+  syncTripExpiry,
+} from './trip-expiry';
 
 @Injectable()
 export class TripsService {
+  private readonly logger = new Logger(TripsService.name);
+
   constructor(
     @InjectModel(Trip.name) private readonly tripModel: Model<TripDocument>,
     @InjectModel(TripMember.name)
@@ -99,7 +108,7 @@ export class TripsService {
       budgetAmount: dto.budget?.amount ?? 0,
       budgetCurrency: (dto.budget?.currency || dest.localCurrency || 'USD').toUpperCase(),
       travelersCount: dto.travelersCount || 1,
-      status: TripStatus.PLANNING,
+      status: expiryStatus(TripStatus.PLANNING, dto.startDate),
     });
 
     await this.tripMemberModel.create({
@@ -122,6 +131,7 @@ export class TripsService {
       .find({ userId, invitationStatus: InvitationStatus.ACCEPTED })
       .exec();
     const tripIds = memberships.map((m) => m.tripId);
+    await expireStalePlanningTrips(this.tripModel, { _id: { $in: tripIds } });
 
     const filter: Record<string, any> = {
       _id: { $in: tripIds },
@@ -149,6 +159,7 @@ export class TripsService {
 
   async getById(userId: string, tripId: string) {
     const { trip } = await this.tripAccess.assertTripAccess(tripId, userId);
+    await syncTripExpiry(trip);
     return this.formatTrip(trip);
   }
 
@@ -168,6 +179,8 @@ export class TripsService {
       trip.travelersCount = dto.travelersCount;
     trip.startDate = newStart;
     trip.endDate = newEnd;
+    // Moving the start date can expire a planning trip, or bring an expired one back to planning.
+    trip.status = expiryStatus(trip.status, newStart);
 
     await trip.save();
     return this.formatTrip(trip);
@@ -182,7 +195,7 @@ export class TripsService {
       TripRole.OWNER,
       TripRole.EDITOR,
     ]);
-    trip.status = dto.status;
+    trip.status = expiryStatus(dto.status, trip.startDate);
     await trip.save();
     return this.formatTrip(trip);
   }
@@ -272,5 +285,12 @@ export class TripsService {
     }
 
     return this.formatTrip(duplicated);
+  }
+
+  /** Hourly sweep; trips are also expired when they are read, for hosts where cron does not run. */
+  @Cron(CronExpression.EVERY_HOUR)
+  async expirePlanningTrips() {
+    const n = await expireStalePlanningTrips(this.tripModel);
+    if (n) this.logger.log(`Marked ${n} planning trip(s) expired`);
   }
 }

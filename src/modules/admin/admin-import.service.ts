@@ -1,4 +1,5 @@
 import { BadRequestException, Injectable } from '@nestjs/common';
+import { expiryStatus } from '../trips/trip-expiry';
 import { InjectModel } from '@nestjs/mongoose';
 import { plainToInstance } from 'class-transformer';
 import { validate, ValidationError } from 'class-validator';
@@ -1311,7 +1312,10 @@ export class AdminImportService {
         if (!Number.isInteger(travelersCount) || travelersCount < 1) {
           throw new Error('travelersCount must be a whole number of at least 1');
         }
-        const status = this.enumVal(r.status, TripStatus, 'status') || TripStatus.PLANNING;
+        const status = expiryStatus(
+          this.enumVal(r.status, TripStatus, 'status') || TripStatus.PLANNING,
+          startDate,
+        );
 
         if (dryRun) {
           results.push({ row: rowNum, status: 'valid', label });

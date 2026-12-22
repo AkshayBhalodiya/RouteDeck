@@ -17,6 +17,7 @@ import {
   UploadedFile,
   UseInterceptors,
 } from '@nestjs/common';
+import { expireStalePlanningTrips, expiryStatus, syncTripExpiry } from '../trips/trip-expiry';
 import { FileInterceptor } from '@nestjs/platform-express';
 import { InjectModel } from '@nestjs/mongoose';
 import {
@@ -1128,6 +1129,7 @@ export class AdminController {
     const limit = query.limit || 20;
     const skip = (page - 1) * limit;
 
+    await expireStalePlanningTrips(this.tripModel);
     const [trips, total] = await Promise.all([
       this.tripModel
         .find({ deletedAt: null })
@@ -1160,7 +1162,7 @@ export class AdminController {
       budgetAmount: dto.budgetAmount ?? 0,
       budgetCurrency: (dto.budgetCurrency || 'USD').toUpperCase(),
       travelersCount: dto.travelersCount ?? 1,
-      status: dto.status || TripStatus.PLANNING,
+      status: expiryStatus(dto.status || TripStatus.PLANNING, dto.startDate),
     });
 
     await this.tripMemberModel.create({
@@ -1183,6 +1185,7 @@ export class AdminController {
       .findOne({ _id: tripId, deletedAt: null })
       .exec();
     if (!trip) throw new NotFoundException('Trip not found');
+    await syncTripExpiry(trip);
 
     const [days, items, notes, expenses, members] = await Promise.all([
       this.dayModel.find({ tripId }).sort({ dayNumber: 1 }).exec(),
@@ -1218,6 +1221,7 @@ export class AdminController {
       .findOneAndUpdate({ _id: id, deletedAt: null }, update, { new: true })
       .exec();
     if (!trip) throw new NotFoundException('Trip not found');
+    await syncTripExpiry(trip);
 
     await this.logAdminAction(adminId, 'TRIP_UPDATED', 'TRIP', id, dto);
     return trip.toJSON();
