@@ -16,7 +16,7 @@ import {
   ValidateNested,
 } from 'class-validator';
 import { TravelPace } from '../../../common/enums';
-import { TripBudgetDto } from '../../trips/dto/trips.dto';
+import { TripBudgetDto, TripTravelDto } from '../../trips/dto/trips.dto';
 
 /** Traveller preferences. Anything left out comes from the user's saved preferences. */
 export class PlanPreferencesDto {
@@ -51,6 +51,16 @@ export class PlanPreferencesDto {
   @Min(0)
   @Max(50)
   children?: number;
+
+  @ApiPropertyOptional({
+    type: TripTravelDto,
+    description:
+      'Start time on day 1 and booked tickets. Day 1 starts after the arrival (plus time to get to the stay), the last day ends in time for the departure, and both tickets are added as stops. Saved on the trip. Auto-plan uses the trip\'s saved travel when this is left out.',
+  })
+  @IsOptional()
+  @ValidateNested()
+  @Type(() => TripTravelDto)
+  travel?: TripTravelDto;
 }
 
 export class PlanTripDto extends PlanPreferencesDto {

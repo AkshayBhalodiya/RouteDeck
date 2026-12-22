@@ -37,6 +37,7 @@ import {
   UpdateTripStatusDto,
 } from './dto/trips.dto';
 import { TripAccessService } from './trip-access.service';
+import { cleanTravel } from './trip-travel';
 import {
   advanceTripStatuses,
   dateStatus,
@@ -85,6 +86,7 @@ export class TripsService {
         currency: trip.budgetCurrency,
       },
       travelersCount: trip.travelersCount,
+      travel: trip.travel ?? null,
       description: trip.description,
       ownerId: trip.ownerId,
       createdAt: trip.createdAt,
@@ -110,6 +112,7 @@ export class TripsService {
       budgetCurrency: (dto.budget?.currency || dest.localCurrency || 'USD').toUpperCase(),
       travelersCount: dto.travelersCount || 1,
       status: dateStatus(TripStatus.PLANNING, dto.startDate, dto.endDate),
+      travel: cleanTravel(dto.travel),
     });
 
     await this.tripMemberModel.create({
@@ -178,6 +181,10 @@ export class TripsService {
     if (dto.description !== undefined) trip.description = dto.description;
     if (dto.travelersCount !== undefined)
       trip.travelersCount = dto.travelersCount;
+    if (dto.travel !== undefined) {
+      trip.travel = cleanTravel(dto.travel);
+      trip.markModified('travel');
+    }
     const datesChanged = newStart !== trip.startDate || newEnd !== trip.endDate;
     trip.startDate = newStart;
     trip.endDate = newEnd;
@@ -299,3 +306,4 @@ export class TripsService {
     if (n) this.logger.log(`Moved ${n} trip(s) to their date-based status`);
   }
 }
+

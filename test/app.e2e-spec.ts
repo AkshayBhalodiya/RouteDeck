@@ -1595,6 +1595,64 @@ describe('RouteDeck Backend End-to-End Tests (MongoDB)', () => {
         .send({ destinationId: plannerDestId, startDate: '2027-01-01', endDate: '2027-03-01' })
         .expect(400);
     });
+
+    it('POST /planner/trips with booked tickets -> plans around them and saves them on the trip', async () => {
+      const travel = {
+        arrival: { mode: 'TRAIN', time: '11:00', reference: 'PNR 42' },
+        departure: { mode: 'FLIGHT', time: '18:00' },
+      };
+      const res = await request(app.getHttpServer())
+        .post('/api/v1/planner/trips')
+        .set('Authorization', `Bearer ${userToken}`)
+        .send({ destinationId: plannerDestId, startDate: '2027-01-11', endDate: '2027-01-12', travel })
+        .expect(201);
+      const { trip, itinerary } = res.body.data;
+      expect(trip.travel).toEqual(travel);
+      const [day1, day2] = itinerary.days;
+      expect(day1.items[0]).toMatchObject({ type: 'TRANSPORT', name: 'Arrive by train', startTime: '11:00' });
+      expect(day1.items.slice(1).every((i: any) => i.startTime >= '12:00')).toBe(true);
+      const last = day2.items[day2.items.length - 1];
+      expect(last).toMatchObject({ type: 'TRANSPORT', name: 'Leave by flight', startTime: '15:00', endTime: '18:00' });
+
+      // Auto-plan reuses the saved tickets; new travel replaces them.
+      const again = await request(app.getHttpServer())
+        .post(`/api/v1/trips/${trip.id}/itinerary/auto-plan`)
+        .set('Authorization', `Bearer ${userToken}`)
+        .send({ replace: true })
+        .expect(201);
+      expect(again.body.data.itinerary.days[0].items[0].name).toBe('Arrive by train');
+      const changed = await request(app.getHttpServer())
+        .post(`/api/v1/trips/${trip.id}/itinerary/auto-plan`)
+        .set('Authorization', `Bearer ${userToken}`)
+        .send({ replace: true, travel: { startTime: '14:00' } })
+        .expect(201);
+      const firstDay = changed.body.data.itinerary.days[0].items;
+      expect(firstDay.some((i: any) => i.type === 'TRANSPORT')).toBe(false);
+      expect(firstDay.every((i: any) => i.startTime >= '14:00')).toBe(true);
+      const saved = await request(app.getHttpServer())
+        .get(`/api/v1/trips/${trip.id}`)
+        .set('Authorization', `Bearer ${userToken}`)
+        .expect(200);
+      expect(saved.body.data.travel).toEqual({ startTime: '14:00' });
+
+      // PUT /trips/:id clears it with null.
+      const cleared = await request(app.getHttpServer())
+        .put(`/api/v1/trips/${trip.id}`)
+        .set('Authorization', `Bearer ${userToken}`)
+        .send({ travel: null })
+        .expect(200);
+      expect(cleared.body.data.travel).toBeNull();
+    });
+
+    it('POST /planner/trips -> 400 for a bad ticket time or mode', async () => {
+      for (const travel of [{ arrival: { mode: 'TRAIN', time: '9am' } }, { departure: { mode: 'BOAT', time: '09:00' } }, { startTime: '24:00' }]) {
+        await request(app.getHttpServer())
+          .post('/api/v1/planner/trips')
+          .set('Authorization', `Bearer ${userToken}`)
+          .send({ destinationId: plannerDestId, startDate: '2027-01-11', endDate: '2027-01-12', travel })
+          .expect(400);
+      }
+    });
   });
 
   describe('13. Trip statuses follow the calendar', () => {

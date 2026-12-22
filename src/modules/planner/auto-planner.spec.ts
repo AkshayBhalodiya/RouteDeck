@@ -181,3 +181,76 @@ describe('tripDates', () => {
     expect(() => tripDates('2027-01-01', '2027-03-01')).toThrow(String(MAX_PLAN_DAYS));
   });
 });
+
+describe('travel: start time and booked tickets', () => {
+  const sights = () => Array.from({ length: 12 }, (_, i) => place({ name: `Sight ${i}`, rating: 4.5, openingHours: hours('06:00', '22:00') }));
+  const threeDays = ['2027-01-11', '2027-01-12', '2027-01-13'];
+
+  it('starts day 1 at the start time when nothing is booked', () => {
+    const r = planItinerary(base({ dates: threeDays, places: sights(), travel: { startTime: '13:10' } }));
+    const day1 = r.days[0].items;
+    expect(day1.every((i) => toMin(i.startTime) >= toMin('13:15'))).toBe(true);
+    expect(day1.some((i) => i.type === ItineraryItemType.TRANSPORT)).toBe(false);
+    // Starting after noon: lunch first.
+    expect(day1[0].type).toBe(ItineraryItemType.CUSTOM);
+    expect(toMin(r.days[1].items[0].startTime)).toBeLessThan(10 * 60);
+  });
+
+  it('plans day 1 after a booked arrival and the last day before a booked departure', () => {
+    const r = planItinerary(base({
+      dates: threeDays,
+      places: sights(),
+      travel: { arrival: { mode: 'TRAIN', time: '10:20', reference: 'PNR 123' }, departure: { mode: 'FLIGHT', time: '17:00' } },
+    }));
+    const [first, , last] = r.days;
+    expect(first.items[0]).toMatchObject({ type: ItineraryItemType.TRANSPORT, name: 'Arrive by train', startTime: '10:20', endTime: '11:20' });
+    expect(first.items[0].description).toContain('PNR 123');
+    expect(first.items.slice(1).every((i) => toMin(i.startTime) >= toMin('11:30'))).toBe(true);
+    const leave = last.items[last.items.length - 1];
+    expect(leave).toMatchObject({ type: ItineraryItemType.TRANSPORT, name: 'Leave by flight', startTime: '14:00', endTime: '17:00' });
+    expect(last.items.slice(0, -1).every((i) => toMin(i.endTime) <= toMin('14:00'))).toBe(true);
+    expect(last.items.some((i) => i.type === ItineraryItemType.PLACE)).toBe(true);
+  });
+
+  it('keeps day 1 for arriving when the ticket gets in late, without calling it a free day', () => {
+    const r = planItinerary(base({ dates: threeDays, places: sights(), travel: { arrival: { mode: 'FLIGHT', time: '18:30' } } }));
+    expect(r.days[0].items.map((i) => i.name)).toEqual(['Arrive by flight']);
+    expect(r.days[0].title).toBe('Day 1: Arrival');
+    expect(r.summary.freeDays).toEqual([1]);
+    expect(r.summary.notes).toContain('Your flight gets in at 18:30, so day 1 is kept for arriving and settling in.');
+    expect(r.summary.notes.some((n) => n.startsWith('There are not enough places'))).toBe(false);
+  });
+
+  it('does not start before the pace allows after an early arrival', () => {
+    const r = planItinerary(base({ dates: threeDays, places: sights(), travel: { arrival: { mode: 'BUS', time: '05:30' } } }));
+    const firstSight = r.days[0].items.find((i) => i.type === ItineraryItemType.PLACE)!;
+    expect(toMin(firstSight.startTime)).toBeGreaterThanOrEqual(9 * 60);
+  });
+
+  it('keeps the last day for leaving when the departure is early', () => {
+    const r = planItinerary(base({ dates: threeDays, places: sights(), travel: { departure: { mode: 'TRAIN', time: '08:15' } } }));
+    expect(r.days[2].items.map((i) => i.name)).toEqual(['Leave by train']);
+    expect(r.days[2].title).toBe('Day 3: Departure');
+    expect(r.summary.notes).toContain('Your train leaves at 08:15, so the last day is kept for getting there.');
+  });
+
+  it('fits arrival and departure on a one-day trip', () => {
+    const r = planItinerary(base({
+      places: sights(),
+      travel: { arrival: { mode: 'CAR', time: '09:00' }, departure: { mode: 'CAR', time: '18:00' } },
+    }));
+    const items = r.days[0].items;
+    expect(items[0].name).toBe('Arrive by car');
+    expect(items[items.length - 1].name).toBe('Leave by car');
+    const sightsOnly = items.filter((i) => i.type === ItineraryItemType.PLACE);
+    expect(sightsOnly.length).toBeGreaterThan(0);
+    expect(sightsOnly.every((i) => toMin(i.startTime) >= toMin('09:30') && toMin(i.endTime) <= toMin('17:30'))).toBe(true);
+  });
+
+  it('ignores times that are not HH:mm', () => {
+    const places = sights();
+    const plain = planItinerary(base({ places }));
+    const bad = planItinerary(base({ places, travel: { startTime: '25:00', arrival: { mode: 'TRAIN', time: 'soon' } } }));
+    expect(bad.days).toEqual(plain.days);
+  });
+});

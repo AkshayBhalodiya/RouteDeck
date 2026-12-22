@@ -11,7 +11,9 @@
  *   - travel time to the next place counts against it, so a day stays in one area;
  *   - places best seen at a time of day (sunset spots, night markets) wait for that time;
  *   - pace sets the length of the day, the number of stops and how long each visit is;
- *   - a lunch stop is added around midday (a nearby restaurant or café when there is one).
+ *   - a lunch stop is added around midday (a nearby restaurant or café when there is one);
+ *   - day 1 starts at the traveller's start time, or after a booked arrival plus time to reach
+ *     the stay; the last day ends in time to reach a booked departure. Both tickets become stops.
  *
  * Pure and deterministic: the same input always gives the same plan.
  */
@@ -50,6 +52,21 @@ export interface PlannerInput {
   places: PlannerPlace[];
   /** Where each day starts (the destination's centre). Defaults to the middle of the places. */
   base?: { latitude: number; longitude: number } | null;
+  /** Start time on day 1 and booked tickets (times are HH:mm, local). */
+  travel?: PlannerTravel | null;
+}
+
+export interface PlannerTicket {
+  /** FLIGHT | TRAIN | BUS | CAR | OTHER */
+  mode: string;
+  time: string;
+  reference?: string;
+}
+
+export interface PlannerTravel {
+  startTime?: string;
+  arrival?: PlannerTicket;
+  departure?: PlannerTicket;
 }
 
 export interface PlannedItem {
@@ -153,6 +170,18 @@ const EVENING_FROM = 16 * 60;
 const LATE_TIMES = new Set<string>([TimeOfDay.EVENING, TimeOfDay.NIGHT]);
 /** Longest wait for a place to open before it is skipped for that slot. */
 const MAX_WAIT = 60;
+/** A day with less free time than this gets no sightseeing. */
+const MIN_SIGHTSEEING = 60;
+
+/** Minutes from a booked arrival until the traveller is out sightseeing (reach the stay, drop bags). */
+export const ARRIVAL_BUFFER: Record<string, number> = { FLIGHT: 90, TRAIN: 60, BUS: 60, CAR: 30, OTHER: 60 };
+/** Minutes before a booked departure that the traveller heads off (travel there, check-in). */
+export const DEPARTURE_BUFFER: Record<string, number> = { FLIGHT: 180, TRAIN: 60, BUS: 60, CAR: 30, OTHER: 60 };
+const MODE_NAMES: Record<string, string> = { FLIGHT: 'flight', TRAIN: 'train', BUS: 'bus', CAR: 'car', OTHER: 'transport' };
+const modeName = (m: string) => MODE_NAMES[m] ?? 'transport';
+const HHMM = /^([01]\d|2[0-3]):[0-5]\d$/;
+const validTime = (t?: string | null): t is string => typeof t === 'string' && HHMM.test(t);
+const hm = (min: number) => (min % 60 ? `${Math.floor(min / 60)} h ${min % 60} min` : `${min / 60} h`);
 
 // ---------------------------------------------------------------------------
 // Helpers
@@ -329,6 +358,52 @@ export function planItinerary(input: PlannerInput): PlanResult {
   let unknownHours = 0;
   let unknownFees = 0;
 
+  // Travel: when day 1 starts and the last day ends.
+  const travel = input.travel ?? {};
+  const arrival = travel.arrival && validTime(travel.arrival.time) ? travel.arrival : null;
+  const departure = travel.departure && validTime(travel.departure.time) ? travel.departure : null;
+  const startTime = !arrival && validTime(travel.startTime) ? toMin(travel.startTime) : null;
+  const arrivalBuffer = arrival ? (ARRIVAL_BUFFER[arrival.mode] ?? ARRIVAL_BUFFER.OTHER) : 0;
+  const departureBuffer = departure ? (DEPARTURE_BUFFER[departure.mode] ?? DEPARTURE_BUFFER.OTHER) : 0;
+  const lastIdx = input.dates.length - 1;
+  /** Free time for sightseeing on a day: [start, end] in minutes. */
+  const windowFor = (idx: number): [number, number] => {
+    let start = pace.dayStart;
+    let end = pace.dayEnd;
+    if (idx === 0 && arrival) start = Math.max(pace.dayStart, roundUp(toMin(arrival.time) + arrivalBuffer, 15));
+    else if (idx === 0 && startTime !== null) start = roundUp(startTime, 15);
+    if (idx === lastIdx && departure) end = Math.min(pace.dayEnd, toMin(departure.time) - departureBuffer);
+    return [start, end];
+  };
+  const ticketItem = (t: PlannerTicket, kind: 'arrival' | 'departure'): PlannedItem => {
+    const at = toMin(t.time);
+    const mode = modeName(t.mode);
+    const buffer = kind === 'arrival' ? arrivalBuffer : departureBuffer;
+    const start = kind === 'arrival' ? at : Math.max(0, at - buffer);
+    const end = kind === 'arrival' ? Math.min(at + buffer, 23 * 60 + 59) : at;
+    const ref = t.reference?.trim() ? ` Ticket: ${t.reference.trim()}.` : '';
+    return {
+      type: ItineraryItemType.TRANSPORT,
+      placeId: null,
+      name: kind === 'arrival' ? `Arrive by ${mode}` : `Leave by ${mode}`,
+      description: kind === 'arrival'
+        ? `Your ${mode} gets in at ${t.time}. Time to reach your stay and settle in.${ref}`
+        : `Your ${mode} leaves at ${t.time}. Head off ${hm(buffer)} before to get there and check in.${ref}`,
+      startTime: fmt(start),
+      endTime: fmt(end),
+      durationMinutes: end - start,
+      latitude: null,
+      longitude: null,
+      locationName: null,
+      estimatedCost: 0,
+      currency: (input.currency || 'USD').toUpperCase(),
+    };
+  };
+  let arrivalDayFree = false;
+  let departureDayFree = false;
+  /** Days with too little time for sightseeing (late start, early departure). */
+  const noTime = new Set<number>();
+
   const placeItem = (p: PlannerPlace, start: number, duration: number, type = ItineraryItemType.PLACE): PlannedItem => {
     const cost = entryCost(p, adults, children);
     if (type === ItineraryItemType.PLACE && !cost.known) unknownFees++;
@@ -350,7 +425,9 @@ export function planItinerary(input: PlannerInput): PlanResult {
 
   const days: PlannedDay[] = input.dates.map((date, idx) => {
     const items: PlannedItem[] = [];
-    let t = pace.dayStart;
+    const [dayStart, dayEnd] = windowFor(idx);
+    const canSightsee = dayEnd - dayStart >= MIN_SIGHTSEEING;
+    let t = dayStart;
     let here: { latitude: number; longitude: number } | null = base;
     let stops = 0;
     let lunched = false;
@@ -361,7 +438,7 @@ export function planItinerary(input: PlannerInput): PlanResult {
       const options = near
         ? meals
             .filter((m) => !used.has(m.id) && distanceKm(near, m) <= LUNCH_MAX_KM)
-            .map((m) => ({ m, start: fitVisit(openPeriods(m, date) ?? undefined, t + travelMinutes(distanceKm(near, m)), LUNCH_MINUTES, pace.dayEnd), closed: openPeriods(m, date) === null }))
+            .map((m) => ({ m, start: fitVisit(openPeriods(m, date) ?? undefined, t + travelMinutes(distanceKm(near, m)), LUNCH_MINUTES, dayEnd), closed: openPeriods(m, date) === null }))
             .filter((o) => !o.closed && o.start !== null)
             .sort((a, b) => score.get(b.m.id)! - score.get(a.m.id)! || a.m.name.localeCompare(b.m.name))
         : [];
@@ -406,7 +483,7 @@ export function planItinerary(input: PlannerInput): PlanResult {
         const travel = here ? travelMinutes(distanceKm(here, p)) : 0;
         const ready = t + travel;
         const arrive = eveningOnly ? Math.max(ready, EVENING_FROM) : ready;
-        const start = fitVisit(periods, arrive, duration, pace.dayEnd);
+        const start = fitVisit(periods, arrive, duration, dayEnd);
         if (start === null) continue;
 
         let value = score.get(p.id)!;
@@ -435,8 +512,10 @@ export function planItinerary(input: PlannerInput): PlanResult {
     };
 
     let hadEvening = false;
-    while (stops < pace.maxStops) {
-      if (!lunched && stops > 0 && t >= LUNCH_FROM && t <= LUNCH_UNTIL && t + LUNCH_MINUTES <= pace.dayEnd) addLunch();
+    // A day that starts at or after noon (late arrival) begins with lunch.
+    const lunchFirst = dayStart >= LUNCH_FROM;
+    while (canSightsee && stops < pace.maxStops) {
+      if (!lunched && (stops > 0 || lunchFirst) && t >= LUNCH_FROM && t <= LUNCH_UNTIL && t + LUNCH_MINUTES <= dayEnd) addLunch();
 
       const best = pickNext(false);
       if (!best) break;
@@ -458,19 +537,40 @@ export function planItinerary(input: PlannerInput): PlanResult {
     // A lunch stop alone is not a plan.
     if (!stops) items.length = 0;
     const names = items.filter((i) => i.type === ItineraryItemType.PLACE).map((i) => i.name);
+    const arrives = idx === 0 && arrival;
+    const leaves = idx === lastIdx && departure;
+    if (arrives) items.unshift(ticketItem(arrival, 'arrival'));
+    if (leaves) items.push(ticketItem(departure, 'departure'));
+    if (!canSightsee) noTime.add(idx + 1);
+    if (arrives && !canSightsee) arrivalDayFree = true;
+    if (leaves && !canSightsee) departureDayFree = true;
     const title = names.length
       ? `Day ${idx + 1}: ${names.slice(0, 2).join(' & ')}${names.length > 2 ? ' and more' : ''}`
-      : `Day ${idx + 1}: Free day`;
+      : arrives && leaves
+        ? `Day ${idx + 1}: Arrival and departure`
+        : arrives
+          ? `Day ${idx + 1}: Arrival`
+          : leaves
+            ? `Day ${idx + 1}: Departure`
+            : `Day ${idx + 1}: Free day`;
     return { dayNumber: idx + 1, date, title, items };
   });
 
   const scheduled = days.reduce((n, d) => n + d.items.filter((i) => i.type === ItineraryItemType.PLACE).length, 0);
-  const freeDays = days.filter((d) => !d.items.length).map((d) => d.dayNumber);
+  const freeDays = days.filter((d) => !d.items.some((i) => i.type !== ItineraryItemType.TRANSPORT)).map((d) => d.dayNumber);
   const notes: string[] = [];
   if (!places.length) notes.push('This destination has no places to visit yet, so the days are left empty for you to fill.');
-  else if (freeDays.length) notes.push(`There are not enough places for every day, so ${freeDays.length === 1 ? `day ${freeDays[0]} is` : `days ${freeDays.join(', ')} are`} left free.`);
+  else {
+    const short = freeDays.filter((d) => !noTime.has(d));
+    if (short.length) notes.push(`There are not enough places for every day, so ${short.length === 1 ? `day ${short[0]} is` : `days ${short.join(', ')} are`} left free.`);
+  }
+  if (startTime !== null && noTime.has(1) && !departureDayFree) notes.push(`You start at ${travel.startTime} on day 1, so it is left free.`);
   if (interests.length && places.length && !places.some((p) => matchedInterests(p, interests).length)) {
     notes.push('No places match your interests yet, so the plan uses the most popular places.');
+  }
+  if (arrivalDayFree) notes.push(`Your ${modeName(arrival!.mode)} gets in at ${arrival!.time}, so day 1 is kept for arriving and settling in.`);
+  if (departureDayFree && !(arrivalDayFree && lastIdx === 0)) {
+    notes.push(`Your ${modeName(departure!.mode)} leaves at ${departure!.time}, so the last day is kept for getting there.`);
   }
   if (unknownHours) notes.push(`${unknownHours} ${unknownHours === 1 ? 'stop has' : 'stops have'} no opening hours on file. Check before you go.`);
   if (unknownFees) notes.push(`${unknownFees} ${unknownFees === 1 ? 'stop has' : 'stops have'} no entry price on file, so ${unknownFees === 1 ? 'its' : 'their'} cost shows as 0.`);

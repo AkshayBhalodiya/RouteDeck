@@ -108,6 +108,15 @@ export enum TravelPace {
   PACKED = 'PACKED',
 }
 
+/** How the traveller reaches or leaves the destination (for booked tickets). */
+export enum TravelMode {
+  FLIGHT = 'FLIGHT',
+  TRAIN = 'TRAIN',
+  BUS = 'BUS',
+  CAR = 'CAR',
+  OTHER = 'OTHER',
+}
+
 export enum BudgetPreference {
   BUDGET = 'BUDGET',
   MODERATE = 'MODERATE',
