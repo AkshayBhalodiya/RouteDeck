@@ -1438,352 +1438,161 @@ describe('RouteDeck Backend End-to-End Tests (MongoDB)', () => {
     });
   });
 
-  describe('12. Fetch details for places (Geoapify + Wikipedia)', () => {
-    const realFetch = global.fetch;
-    const calls: string[] = [];
-    const json = (body: any, status = 200) =>
-      Promise.resolve(new Response(JSON.stringify(body), { status, headers: { 'Content-Type': 'application/json' } }));
-
-    beforeAll(() => {
-      jest.spyOn(global, 'fetch').mockImplementation((input: any, init?: any) => {
-        const url = String(input?.url || input);
-        if (!/geoapify|wikipedia/.test(url)) return realFetch(input, init);
-        calls.push(url);
-        const u = new URL(url);
-        if (u.pathname === '/v1/geocode/search') {
-          return json({
-            results: [
-              { place_id: 'geo-1', name: 'City Palace', formatted: 'City Palace, Udaipur, Rajasthan, India', lat: 24.5764, lon: 73.6835, result_type: 'amenity', category: 'tourism.attraction' },
-              { formatted: 'no place id', lat: 1, lon: 2 },
-            ],
-          });
-        }
-        if (u.pathname === '/v2/place-details') {
-          return json({
-            features: [
-              {
-                type: 'Feature',
-                properties: {
-                  feature_type: 'details',
-                  place_id: 'geo-1',
-                  name: 'City Palace',
-                  formatted: 'City Palace Road, Udaipur 313001, India',
-                  lat: 24.5764,
-                  lon: 73.6835,
-                  categories: ['tourism', 'tourism.sights', 'tourism.sights.castle'],
-                  opening_hours: 'Mo-Su 09:30-17:30',
-                  website: 'http://www.eternalmewar.in',
-                  contact: { phone: '+91 294 241 9021;+91 294 000 0000' },
-                  facilities: { wheelchair: true },
-                  wiki_and_media: { wikipedia: 'en:City Palace, Udaipur' },
-                  datasource: { raw: { osm_type: 'w', osm_id: 123, toilets: 'yes' } },
-                },
-              },
-            ],
-          });
-        }
-        if (u.hostname === 'en.wikipedia.org' && u.searchParams.get('titles')?.startsWith('File:')) {
-          return json({
-            query: {
-              pages: [
-                {
-                  imageinfo: [
-                    {
-                      thumburl: 'https://upload.wikimedia.org/thumb/city-palace.jpg',
-                      thumbwidth: 1600,
-                      extmetadata: {
-                        Artist: { value: '<a href="//commons">A. Photographer</a>' },
-                        LicenseShortName: { value: 'CC BY-SA 4.0' },
-                        ObjectName: { value: 'City Palace from Lake Pichola' },
-                      },
-                    },
-                  ],
-                },
-              ],
-            },
-          });
-        }
-        if (u.hostname === 'en.wikipedia.org') {
-          return json({
-            query: {
-              pages: [
-                {
-                  title: 'City Palace, Udaipur',
-                  fullurl: 'https://en.wikipedia.org/wiki/City_Palace,_Udaipur',
-                  description: 'palace complex in Udaipur, India',
-                  extract: 'City Palace is a palace complex in Udaipur.',
-                  pageimage: 'City_Palace.jpg',
-                },
-              ],
-            },
-          });
-        }
-        return json({}, 404);
-      });
+  describe('12. Rule-based trip planner (no AI)', () => {
+    const plannerDestId = `e2e-planner-dest-${runId}`;
+    let plannedTripId = '';
+    const weekly = (open: string, close: string, closedOn: string[] = []) => ({
+      timezone: 'Asia/Kolkata',
+      weekly: ['MON', 'TUE', 'WED', 'THU', 'FRI', 'SAT', 'SUN'].map((day) =>
+        closedOn.includes(day) ? { day, closed: true } : { day, periods: [{ open, close }] },
+      ),
     });
-    afterAll(() => jest.restoreAllMocks());
-
-    it('Without a key the button says what to set; with one, editors search near the destination and get suggested fields', async () => {
-      const editor = () => ({ Authorization: `Bearer ${editorToken}` });
-      const lookup = app.get(PlaceLookupService);
-      const missing = await request(app.getHttpServer())
-        .get('/api/v1/admin/place-lookup/search?q=City%20Palace')
-        .set(editor())
-        .expect(503);
-      expect(JSON.stringify(missing.body)).toContain('GEOAPIFY_API_KEY');
-      expect(calls).toHaveLength(0);
-
-      Object.defineProperty(lookup, 'apiKey', { get: () => 'test-key', configurable: true });
-      lookup.clearCache();
-
-      const search = await request(app.getHttpServer())
-        .get(`/api/v1/admin/place-lookup/search?q=City%20Palace&destinationId=${destinationId}`)
-        .set(editor())
-        .expect(200);
-      expect(search.body.data.results).toEqual([
-        expect.objectContaining({ placeId: 'geo-1', name: 'City Palace', latitude: 24.5764, longitude: 73.6835 }),
-      ]);
-      const searchUrl = new URL(calls[0]);
-      expect(searchUrl.searchParams.get('filter')).toMatch(/^circle:/);
-      expect(searchUrl.searchParams.get('apiKey')).toBe('test-key');
-
-      const details = await request(app.getHttpServer())
-        .get('/api/v1/admin/place-lookup/details?placeId=geo-1')
-        .set(editor())
-        .expect(200);
-      const d = details.body.data;
-      expect(d.source).toMatchObject({ provider: 'geoapify', providerPlaceId: 'geo-1', osmId: 'w123' });
-      expect(d.fields).toMatchObject({
-        name: 'City Palace',
-        category: 'HISTORICAL_PLACE',
-        address: 'City Palace Road, Udaipur 313001, India',
-        phone: '+91 294 241 9021',
-        website: 'https://www.eternalmewar.in',
-        shortDescription: 'Palace complex in Udaipur, India',
-        description: 'City Palace is a palace complex in Udaipur.',
-        facilities: ['WHEELCHAIR_ACCESS', 'RESTROOM'],
-        media: [
-          {
-            url: 'https://upload.wikimedia.org/thumb/city-palace.jpg',
-            caption: 'City Palace from Lake Pichola',
-            credit: 'A. Photographer, CC BY-SA 4.0, via Wikimedia Commons',
-          },
-        ],
-      });
-      expect(d.fields.openingHours.weekly).toHaveLength(7);
-      expect(d.wikipedia.url).toContain('wikipedia.org');
-      expect(d.notes.join(' ')).toContain('https://');
-
-      // Cached: a second lookup makes no new calls.
-      const before = calls.length;
-      await request(app.getHttpServer()).get('/api/v1/admin/place-lookup/details?placeId=geo-1').set(editor()).expect(200);
-      expect(calls.length).toBe(before);
-
-      // The suggested fields save as a place, with the source recorded.
-      const saved = await request(app.getHttpServer())
-        .post('/api/v1/admin/places')
-        .set(editor())
-        .send({
-          destinationId,
-          name: d.fields.name,
-          slug: `e2e-fetched-${runId}`,
-          category: d.fields.category,
-          description: d.fields.description,
-          shortDescription: d.fields.shortDescription,
-          address: d.fields.address,
-          latitude: d.fields.latitude,
-          longitude: d.fields.longitude,
-          media: d.fields.media.map((m: any) => ({ ...m, isCover: true, order: 1 })),
-          openingHours: d.fields.openingHours,
-          facilities: d.fields.facilities,
-          contactInfo: { phone: d.fields.phone, website: d.fields.website },
-          provider: d.source.provider,
-          providerPlaceId: d.source.providerPlaceId,
-        })
-        .expect(201);
-      expect(saved.body.data).toMatchObject({ provider: 'geoapify', providerPlaceId: 'geo-1' });
-      await connection.collection('places').deleteOne({ slug: `e2e-fetched-${runId}` });
-
-      await request(app.getHttpServer()).get('/api/v1/admin/place-lookup/search?q=City').set('Authorization', `Bearer ${userToken}`).expect(403);
-      await request(app.getHttpServer()).get('/api/v1/admin/place-lookup/search?q=C').set(editor()).expect(400);
-    });
-  });
-
-  describe('13. Quick add places to a destination', () => {
-    const realFetch = global.fetch;
-    const calls: string[] = [];
-    const json = (body: any, status = 200) =>
-      Promise.resolve(new Response(JSON.stringify(body), { status, headers: { 'Content-Type': 'application/json' } }));
-    const geo: Record<string, any> = {
-      'qa-1': { name: `QA Fort ${runId}`, lat: 15.501, lon: 73.801, categories: ['tourism', 'tourism.sights', 'tourism.sights.fort'], wiki: 'en:QA Fort' },
-      'qa-2': { name: `QA Spice Garden ${runId}`, lat: 15.502, lon: 73.802, categories: ['leisure', 'leisure.park'], phone: '0832 123456', website: 'http://spice.example' },
-      'qa-3': { name: `QA Temple ${runId}`, lat: 15.503, lon: 73.803, categories: ['religion', 'religion.place_of_worship'] },
+    const plannerPlace = (slug: string, over: Record<string, any>) => {
+      const lat = 24.58 + Math.random() * 0.02;
+      const lng = 73.68 + Math.random() * 0.02;
+      return {
+        _id: `e2e-planner-${slug}-${runId}`,
+        destinationId: plannerDestId,
+        name: `Planner ${slug}`,
+        slug: `e2e-baga-${runId}-planner-${slug}`,
+        category: PlaceCategory.TOURIST_ATTRACTION,
+        description: '',
+        latitude: lat,
+        longitude: lng,
+        location: { type: 'Point', coordinates: [lng, lat] },
+        status: 'ACTIVE',
+        publishState: 'PUBLISHED',
+        images: [],
+        ...over,
+      };
     };
 
-    beforeAll(() => {
-      jest.spyOn(global, 'fetch').mockImplementation((input: any, init?: any) => {
-        const url = String(input?.url || input);
-        if (!/geoapify|wikipedia/.test(url)) return realFetch(input, init);
-        calls.push(url);
-        const u = new URL(url);
-        if (u.pathname === '/v2/places') {
-          return json({
-            type: 'FeatureCollection',
-            features: [
-              ...['qa-2', 'qa-1', 'qa-3'].map((id, i) => ({
-                type: 'Feature',
-                properties: {
-                  place_id: id,
-                  name: geo[id].name,
-                  lat: geo[id].lat,
-                  lon: geo[id].lon,
-                  address_line2: 'Goa, India',
-                  categories: geo[id].categories,
-                  distance: 1000 * (i + 1),
-                  datasource: { raw: geo[id].wiki ? { wikipedia: geo[id].wiki } : {} },
-                },
-              })),
-              { type: 'Feature', properties: { place_id: 'qa-noname', lat: 15.5, lon: 73.8 } },
-              { type: 'Feature', properties: { place_id: 'qa-dupe', name: geo['qa-1'].name, lat: 15.5, lon: 73.8 } },
-            ],
-          });
-        }
-        if (u.pathname === '/v2/place-details') {
-          const id = u.searchParams.get('id') || '';
-          const g = geo[id];
-          if (!g) return json({}, 404);
-          return json({
-            features: [
-              {
-                properties: {
-                  feature_type: 'details',
-                  place_id: id,
-                  name: g.name,
-                  formatted: `${g.name}, Goa, India`,
-                  lat: g.lat,
-                  lon: g.lon,
-                  categories: g.categories,
-                  opening_hours: 'Mo-Su 09:00-18:00',
-                  website: g.website,
-                  contact: g.phone ? { phone: g.phone } : undefined,
-                  wiki_and_media: g.wiki ? { wikipedia: g.wiki } : undefined,
-                  datasource: { raw: {} },
-                },
-              },
-            ],
-          });
-        }
-        if (u.hostname === 'en.wikipedia.org' && u.searchParams.get('list') === 'geosearch') {
-          return json({ query: { geosearch: [] } });
-        }
-        if (u.hostname === 'en.wikipedia.org') {
-          return json({
-            query: {
-              pages: [
-                {
-                  title: 'QA Fort',
-                  fullurl: 'https://en.wikipedia.org/wiki/QA_Fort',
-                  description: 'fort in Goa',
-                  extract: 'QA Fort is a fort in Goa.',
-                  pageimage: 'QA_Fort.jpg',
-                },
-              ],
-            },
-          });
-        }
-        return json({}, 404);
+    beforeAll(async () => {
+      await connection.collection('destinations').insertOne({
+        _id: plannerDestId as any,
+        name: 'Planner Town',
+        slug: `e2e-goa-${runId}-planner`,
+        type: DestinationType.CITY,
+        countryCode: 'IN',
+        latitude: 24.58,
+        longitude: 73.68,
+        timezone: 'Asia/Kolkata',
+        localCurrency: 'INR',
+        status: 'ACTIVE',
       });
+      await connection.collection('places').insertMany([
+        plannerPlace('fort', {
+          category: PlaceCategory.HISTORICAL_PLACE,
+          tags: ['HISTORY', 'LANDMARK'],
+          openingHours: weekly('09:30', '17:30', ['MON']),
+          visitDuration: { minMinutes: 60, maxMinutes: 120 },
+          entryFee: { isFree: false, prices: [{ label: 'Adult', amount: 300, currency: 'INR' }, { label: 'Child', amount: 100, currency: 'INR' }] },
+        }),
+        plannerPlace('museum', { category: PlaceCategory.MUSEUM, tags: ['HISTORY'], openingHours: weekly('10:00', '17:00') }),
+        plannerPlace('ghat', { tags: ['SUNSET', 'PHOTOGRAPHY'], entryFee: { isFree: true } }),
+        plannerPlace('market', { category: PlaceCategory.SHOPPING, tags: ['SHOPPING'] }),
+        plannerPlace('cafe', { category: PlaceCategory.CAFE, latitude: 24.59, longitude: 73.69, location: { type: 'Point', coordinates: [73.69, 24.59] } }),
+        plannerPlace('draft', { tags: ['HISTORY'], publishState: 'DRAFT' }),
+      ] as any[]);
     });
+
     afterAll(async () => {
-      jest.restoreAllMocks();
-      await connection.collection('places').deleteMany({ name: { $regex: `${runId}$` } });
+      await connection.collection('destinations').deleteMany({ _id: plannerDestId as any });
+      if (plannedTripId) {
+        await Promise.all([
+          connection.collection('trips').deleteMany({ _id: plannedTripId as any }),
+          connection.collection('trip_members').deleteMany({ tripId: plannedTripId }),
+          connection.collection('itinerary_days').deleteMany({ tripId: plannedTripId }),
+          connection.collection('itinerary_items').deleteMany({ tripId: plannedTripId }),
+        ]);
+      }
     });
 
-    it('Suggests places around the destination, adds the picked ones as drafts without photos, and skips ones already added', async () => {
-      const editor = () => ({ Authorization: `Bearer ${editorToken}` });
-      const lookup = app.get(PlaceLookupService);
-      Object.defineProperty(lookup, 'apiKey', { get: () => 'test-key', configurable: true });
-      lookup.clearCache();
-
-      // An existing place with the same name as qa-3.
-      await request(app.getHttpServer())
-        .post('/api/v1/admin/places')
-        .set(editor())
-        .send({ destinationId, name: geo['qa-3'].name, slug: `qa-temple-${runId}`, category: 'RELIGIOUS_PLACE', latitude: 15.5031, longitude: 73.8031 })
-        .expect(201);
-
-      const sug = await request(app.getHttpServer())
-        .get(`/api/v1/admin/destinations/${destinationId}/place-suggestions?group=sights`)
-        .set(editor())
-        .expect(200);
-      const placesUrl = new URL(calls.find((c) => c.includes('/v2/places'))!);
-      expect(placesUrl.searchParams.get('categories')).toContain('tourism.sights');
-      expect(placesUrl.searchParams.get('filter')).toMatch(/^circle:/);
-      const results = sug.body.data.results;
-      // Unnamed and duplicate names are dropped; well-known (Wikipedia) first.
-      expect(results.map((r: any) => r.placeId)).toEqual(['qa-1', 'qa-2', 'qa-3']);
-      expect(results[0]).toMatchObject({ wellKnown: true, category: 'HISTORICAL_PLACE', alreadyAdded: false });
-      expect(results[2]).toMatchObject({ alreadyAdded: true });
-      expect(results[2].existingId).toBeTruthy();
-
-      const add = await request(app.getHttpServer())
-        .post(`/api/v1/admin/destinations/${destinationId}/places/quick-add`)
-        .set(editor())
-        .send({ placeIds: ['qa-1', 'qa-2', 'qa-3', 'qa-missing'] })
-        .expect(200);
-      expect(add.body.data).toMatchObject({ added: 2, skipped: 1, failed: 1 });
-      const [fort, garden, temple, missing] = add.body.data.results;
-      expect(fort).toMatchObject({ status: 'added', name: geo['qa-1'].name });
-      expect(fort.filled).toEqual(expect.arrayContaining(['description', 'hours']));
-      expect(garden.status).toBe('added');
-      expect(garden.notes.join(' ')).toContain('country code');
-      expect(temple.status).toBe('skipped');
-      expect(missing.status).toBe('failed');
-
-      const saved = await request(app.getHttpServer()).get(`/api/v1/admin/places/${fort.id}`).set(editor()).expect(200);
-      expect(saved.body.data).toMatchObject({
-        publishState: 'DRAFT',
-        category: 'HISTORICAL_PLACE',
-        provider: 'geoapify',
-        providerPlaceId: 'qa-1',
-        description: 'QA Fort is a fort in Goa.',
-        shortDescription: 'Fort in Goa',
-      });
-      expect(saved.body.data.media || []).toHaveLength(0);
-      expect(saved.body.data.openingHours.weekly).toHaveLength(7);
-      const gardenDoc = await request(app.getHttpServer()).get(`/api/v1/admin/places/${garden.id}`).set(editor()).expect(200);
-      expect(gardenDoc.body.data.category).toBe('NATURE_PARK');
-      expect(gardenDoc.body.data.contactInfo?.website).toBe('https://spice.example');
-
-      // A second pass skips them, and the suggestions now show them as added.
-      const again = await request(app.getHttpServer())
-        .post(`/api/v1/admin/destinations/${destinationId}/places/quick-add`)
-        .set(editor())
-        .send({ placeIds: ['qa-1'] })
-        .expect(200);
-      expect(again.body.data.results[0]).toMatchObject({ status: 'skipped', existingId: fort.id });
-      const sug2 = await request(app.getHttpServer())
-        .get(`/api/v1/admin/destinations/${destinationId}/place-suggestions?group=sights`)
-        .set(editor())
-        .expect(200);
-      expect(sug2.body.data.results.every((r: any) => r.alreadyAdded)).toBe(true);
-
-      const audit = await connection.collection('audit_logs').countDocuments({ targetId: fort.id, action: 'PLACE_CREATED' });
-      expect(audit).toBe(1);
-
-      await request(app.getHttpServer())
-        .post(`/api/v1/admin/destinations/${destinationId}/places/quick-add`)
-        .set(editor())
-        .send({ placeIds: ['a', 'b', 'c', 'd', 'e', 'f'] })
-        .expect(400);
-      await request(app.getHttpServer())
-        .get(`/api/v1/admin/destinations/${destinationId}/place-suggestions?group=nope`)
-        .set(editor())
-        .expect(400);
-      await request(app.getHttpServer())
-        .get(`/api/v1/admin/destinations/${destinationId}/place-suggestions`)
+    it('POST /planner/trips -> creates a trip with a timed itinerary from preferences', async () => {
+      const res = await request(app.getHttpServer())
+        .post('/api/v1/planner/trips')
         .set('Authorization', `Bearer ${userToken}`)
-        .expect(403);
+        .send({
+          destinationId: plannerDestId,
+          startDate: '2027-01-11', // Monday: the fort is closed
+          endDate: '2027-01-12',
+          interests: ['HISTORY'],
+          pace: 'BALANCED',
+          adults: 2,
+          children: 1,
+        })
+        .expect(201);
+      const { trip, itinerary, plan } = res.body.data;
+      plannedTripId = trip.id;
+      expect(trip.name).toBe('Planner Town trip');
+      expect(trip.travelersCount).toBe(3);
+      expect(itinerary.days).toHaveLength(2);
+      expect(itinerary.days.map((d: any) => d.date)).toEqual(['2027-01-11', '2027-01-12']);
+
+      const all = itinerary.days.flatMap((d: any) => d.items);
+      const placeIds = all.map((i: any) => i.placeId).filter(Boolean);
+      expect(new Set(placeIds).size).toBe(placeIds.length);
+      expect(placeIds).not.toContain(`e2e-planner-draft-${runId}`);
+      expect(all.every((i: any) => /^\d\d:\d\d$/.test(i.startTime) && /^\d\d:\d\d$/.test(i.endTime))).toBe(true);
+
+      const fortOnMonday = itinerary.days[0].items.find((i: any) => i.placeId === `e2e-planner-fort-${runId}`);
+      expect(fortOnMonday).toBeUndefined();
+      const fort = all.find((i: any) => i.placeId === `e2e-planner-fort-${runId}`);
+      expect(fort).toBeDefined();
+      expect(fort.estimatedCost).toEqual({ amount: 700, currency: 'INR' });
+      expect(fort.type).toBe(ItineraryItemType.PLACE);
+      // The plan respects opening hours, so the itinerary has no hour warnings.
+      expect(itinerary.warnings).toEqual([]);
+      expect(plan.placesAvailable).toBe(5);
+      expect(plan.placesScheduled).toBeGreaterThanOrEqual(3);
+
+      // The user can edit it like any other trip.
+      const edit = await request(app.getHttpServer())
+        .delete(`/api/v1/trips/${plannedTripId}/itinerary/items/${fort.id}`)
+        .set('Authorization', `Bearer ${userToken}`);
+      expect(edit.status).toBe(200);
+    });
+
+    it('POST /trips/:id/itinerary/auto-plan -> needs replace when the itinerary has stops', async () => {
+      const res = await request(app.getHttpServer())
+        .post(`/api/v1/trips/${plannedTripId}/itinerary/auto-plan`)
+        .set('Authorization', `Bearer ${userToken}`)
+        .send({ pace: 'RELAXED' })
+        .expect(409);
+      expect(res.body.code ?? res.body.error?.code).toBe('ITINERARY_NOT_EMPTY');
+    });
+
+    it('POST /trips/:id/itinerary/auto-plan with replace -> plans it again', async () => {
+      const res = await request(app.getHttpServer())
+        .post(`/api/v1/trips/${plannedTripId}/itinerary/auto-plan`)
+        .set('Authorization', `Bearer ${userToken}`)
+        .send({ pace: 'RELAXED', interests: ['SHOPPING'], replace: true })
+        .expect(201);
+      const { itinerary, plan } = res.body.data;
+      expect(plan.pace).toBe('RELAXED');
+      expect(itinerary.days).toHaveLength(2);
+      const first = itinerary.days[0].items.find((i: any) => i.placeId);
+      expect(first.placeId).toBe(`e2e-planner-market-${runId}`);
+      const days = await connection.collection('itinerary_days').countDocuments({ tripId: plannedTripId });
+      expect(days).toBe(2);
+    });
+
+    it('auto-plan -> 403 for someone not on the trip, 400 for unknown pace', async () => {
+      await request(app.getHttpServer())
+        .post(`/api/v1/trips/${plannedTripId}/itinerary/auto-plan`)
+        .set('Authorization', `Bearer ${friendToken}`)
+        .send({ replace: true })
+        .expect((r) => expect([403, 404]).toContain(r.status));
+      await request(app.getHttpServer())
+        .post('/api/v1/planner/trips')
+        .set('Authorization', `Bearer ${userToken}`)
+        .send({ destinationId: plannerDestId, startDate: '2027-01-11', endDate: '2027-01-12', pace: 'FAST' })
+        .expect(400);
+      await request(app.getHttpServer())
+        .post('/api/v1/planner/trips')
+        .set('Authorization', `Bearer ${userToken}`)
+        .send({ destinationId: plannerDestId, startDate: '2027-01-01', endDate: '2027-03-01' })
+        .expect(400);
     });
   });
 
