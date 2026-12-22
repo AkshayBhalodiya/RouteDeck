@@ -5,6 +5,7 @@ import { CurrencyIntegrationService } from './currency/currency-integration.serv
 import { FlightsIntegrationService } from './flights/flights-integration.service';
 import { HotelsIntegrationService } from './hotels/hotels-integration.service';
 import { MapsIntegrationService } from './maps/maps-integration.service';
+import { PlaceLookupService } from './place-lookup/place-lookup.service';
 import { WeatherIntegrationService } from './weather/weather-integration.service';
 
 @Global()
@@ -17,6 +18,7 @@ import { WeatherIntegrationService } from './weather/weather-integration.service
     FlightsIntegrationService,
     HotelsIntegrationService,
     ActivitiesIntegrationService,
+    PlaceLookupService,
   ],
   exports: [
     AiIntegrationService,
@@ -26,6 +28,7 @@ import { WeatherIntegrationService } from './weather/weather-integration.service
     FlightsIntegrationService,
     HotelsIntegrationService,
     ActivitiesIntegrationService,
+    PlaceLookupService,
   ],
 })
 export class IntegrationsModule {}

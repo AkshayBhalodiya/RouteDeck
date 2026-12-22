@@ -36,6 +36,10 @@ export default () => ({
     provider: process.env.MAPS_PROVIDER || 'osm',
     apiKey: process.env.MAPS_API_KEY || '',
   },
+  placeLookup: {
+    // Admin "Fetch details" in the place editor (https://www.geoapify.com, free plan: 3,000 credits/day).
+    geoapifyApiKey: (process.env.GEOAPIFY_API_KEY || '').trim(),
+  },
   weather: {
     provider: process.env.WEATHER_PROVIDER || 'open-meteo',
     apiKey: process.env.WEATHER_API_KEY || '',

@@ -5,6 +5,7 @@ import { getConnectionToken } from '@nestjs/mongoose';
 import { Connection } from 'mongoose';
 import request = require('supertest');
 import { AppModule } from '../src/app.module';
+import { PlaceLookupService } from '../src/integrations/place-lookup/place-lookup.service';
 import {
   DestinationType,
   ExpenseCategory,
@@ -1434,6 +1435,177 @@ describe('RouteDeck Backend End-to-End Tests (MongoDB)', () => {
         .set('Authorization', `Bearer ${editorToken}`)
         .send({ status: 'FIXED' })
         .expect(400);
+    });
+  });
+
+  describe('12. Fetch details for places (Geoapify + Wikipedia)', () => {
+    const realFetch = global.fetch;
+    const calls: string[] = [];
+    const json = (body: any, status = 200) =>
+      Promise.resolve(new Response(JSON.stringify(body), { status, headers: { 'Content-Type': 'application/json' } }));
+
+    beforeAll(() => {
+      jest.spyOn(global, 'fetch').mockImplementation((input: any, init?: any) => {
+        const url = String(input?.url || input);
+        if (!/geoapify|wikipedia/.test(url)) return realFetch(input, init);
+        calls.push(url);
+        const u = new URL(url);
+        if (u.pathname === '/v1/geocode/search') {
+          return json({
+            results: [
+              { place_id: 'geo-1', name: 'City Palace', formatted: 'City Palace, Udaipur, Rajasthan, India', lat: 24.5764, lon: 73.6835, result_type: 'amenity', category: 'tourism.attraction' },
+              { formatted: 'no place id', lat: 1, lon: 2 },
+            ],
+          });
+        }
+        if (u.pathname === '/v2/place-details') {
+          return json({
+            features: [
+              {
+                type: 'Feature',
+                properties: {
+                  feature_type: 'details',
+                  place_id: 'geo-1',
+                  name: 'City Palace',
+                  formatted: 'City Palace Road, Udaipur 313001, India',
+                  lat: 24.5764,
+                  lon: 73.6835,
+                  categories: ['tourism', 'tourism.sights', 'tourism.sights.castle'],
+                  opening_hours: 'Mo-Su 09:30-17:30',
+                  website: 'http://www.eternalmewar.in',
+                  contact: { phone: '+91 294 241 9021;+91 294 000 0000' },
+                  facilities: { wheelchair: true },
+                  wiki_and_media: { wikipedia: 'en:City Palace, Udaipur' },
+                  datasource: { raw: { osm_type: 'w', osm_id: 123, toilets: 'yes' } },
+                },
+              },
+            ],
+          });
+        }
+        if (u.hostname === 'en.wikipedia.org' && u.searchParams.get('titles')?.startsWith('File:')) {
+          return json({
+            query: {
+              pages: [
+                {
+                  imageinfo: [
+                    {
+                      thumburl: 'https://upload.wikimedia.org/thumb/city-palace.jpg',
+                      thumbwidth: 1600,
+                      extmetadata: {
+                        Artist: { value: '<a href="//commons">A. Photographer</a>' },
+                        LicenseShortName: { value: 'CC BY-SA 4.0' },
+                        ObjectName: { value: 'City Palace from Lake Pichola' },
+                      },
+                    },
+                  ],
+                },
+              ],
+            },
+          });
+        }
+        if (u.hostname === 'en.wikipedia.org') {
+          return json({
+            query: {
+              pages: [
+                {
+                  title: 'City Palace, Udaipur',
+                  fullurl: 'https://en.wikipedia.org/wiki/City_Palace,_Udaipur',
+                  description: 'palace complex in Udaipur, India',
+                  extract: 'City Palace is a palace complex in Udaipur.',
+                  pageimage: 'City_Palace.jpg',
+                },
+              ],
+            },
+          });
+        }
+        return json({}, 404);
+      });
+    });
+    afterAll(() => jest.restoreAllMocks());
+
+    it('Without a key the button says what to set; with one, editors search near the destination and get suggested fields', async () => {
+      const editor = () => ({ Authorization: `Bearer ${editorToken}` });
+      const lookup = app.get(PlaceLookupService);
+      const missing = await request(app.getHttpServer())
+        .get('/api/v1/admin/place-lookup/search?q=City%20Palace')
+        .set(editor())
+        .expect(503);
+      expect(JSON.stringify(missing.body)).toContain('GEOAPIFY_API_KEY');
+      expect(calls).toHaveLength(0);
+
+      Object.defineProperty(lookup, 'apiKey', { get: () => 'test-key', configurable: true });
+      lookup.clearCache();
+
+      const search = await request(app.getHttpServer())
+        .get(`/api/v1/admin/place-lookup/search?q=City%20Palace&destinationId=${destinationId}`)
+        .set(editor())
+        .expect(200);
+      expect(search.body.data.results).toEqual([
+        expect.objectContaining({ placeId: 'geo-1', name: 'City Palace', latitude: 24.5764, longitude: 73.6835 }),
+      ]);
+      const searchUrl = new URL(calls[0]);
+      expect(searchUrl.searchParams.get('filter')).toMatch(/^circle:/);
+      expect(searchUrl.searchParams.get('apiKey')).toBe('test-key');
+
+      const details = await request(app.getHttpServer())
+        .get('/api/v1/admin/place-lookup/details?placeId=geo-1')
+        .set(editor())
+        .expect(200);
+      const d = details.body.data;
+      expect(d.source).toMatchObject({ provider: 'geoapify', providerPlaceId: 'geo-1', osmId: 'w123' });
+      expect(d.fields).toMatchObject({
+        name: 'City Palace',
+        category: 'HISTORICAL_PLACE',
+        address: 'City Palace Road, Udaipur 313001, India',
+        phone: '+91 294 241 9021',
+        website: 'https://www.eternalmewar.in',
+        shortDescription: 'Palace complex in Udaipur, India',
+        description: 'City Palace is a palace complex in Udaipur.',
+        facilities: ['WHEELCHAIR_ACCESS', 'RESTROOM'],
+        media: [
+          {
+            url: 'https://upload.wikimedia.org/thumb/city-palace.jpg',
+            caption: 'City Palace from Lake Pichola',
+            credit: 'A. Photographer, CC BY-SA 4.0, via Wikimedia Commons',
+          },
+        ],
+      });
+      expect(d.fields.openingHours.weekly).toHaveLength(7);
+      expect(d.wikipedia.url).toContain('wikipedia.org');
+      expect(d.notes.join(' ')).toContain('https://');
+
+      // Cached: a second lookup makes no new calls.
+      const before = calls.length;
+      await request(app.getHttpServer()).get('/api/v1/admin/place-lookup/details?placeId=geo-1').set(editor()).expect(200);
+      expect(calls.length).toBe(before);
+
+      // The suggested fields save as a place, with the source recorded.
+      const saved = await request(app.getHttpServer())
+        .post('/api/v1/admin/places')
+        .set(editor())
+        .send({
+          destinationId,
+          name: d.fields.name,
+          slug: `e2e-fetched-${runId}`,
+          category: d.fields.category,
+          description: d.fields.description,
+          shortDescription: d.fields.shortDescription,
+          address: d.fields.address,
+          latitude: d.fields.latitude,
+          longitude: d.fields.longitude,
+          media: d.fields.media.map((m: any) => ({ ...m, isCover: true, order: 1 })),
+          openingHours: d.fields.openingHours,
+          facilities: d.fields.facilities,
+          contactInfo: { phone: d.fields.phone, website: d.fields.website },
+          provider: d.source.provider,
+          providerPlaceId: d.source.providerPlaceId,
+        })
+        .expect(201);
+      expect(saved.body.data).toMatchObject({ provider: 'geoapify', providerPlaceId: 'geo-1' });
+      await connection.collection('places').deleteOne({ slug: `e2e-fetched-${runId}` });
+
+      await request(app.getHttpServer()).get('/api/v1/admin/place-lookup/search?q=City').set('Authorization', `Bearer ${userToken}`).expect(403);
+      await request(app.getHttpServer()).get('/api/v1/admin/place-lookup/search?q=C').set(editor()).expect(400);
     });
   });
 
