@@ -6,6 +6,7 @@ import { Connection } from 'mongoose';
 import request = require('supertest');
 import { AppModule } from '../src/app.module';
 import { PlaceLookupService } from '../src/integrations/place-lookup/place-lookup.service';
+import { TripsService } from '../src/modules/trips/trips.service';
 import {
   DestinationType,
   ExpenseCategory,
@@ -1593,6 +1594,82 @@ describe('RouteDeck Backend End-to-End Tests (MongoDB)', () => {
         .set('Authorization', `Bearer ${userToken}`)
         .send({ destinationId: plannerDestId, startDate: '2027-01-01', endDate: '2027-03-01' })
         .expect(400);
+    });
+  });
+
+  describe('13. Planning trips whose start date has passed become EXPIRED', () => {
+    const made: string[] = [];
+    const ymd = (offsetDays: number) =>
+      new Date(Date.now() + offsetDays * 86400000).toISOString().slice(0, 10);
+    const createTrip = async (start: string, end: string) => {
+      const res = await request(app.getHttpServer())
+        .post('/api/v1/trips')
+        .set('Authorization', `Bearer ${userToken}`)
+        .send({ name: 'Expiry Trip', destinationId, startDate: start, endDate: end })
+        .expect(201);
+      made.push(res.body.data.id);
+      return res.body.data;
+    };
+
+    afterAll(async () => {
+      await connection.collection('trips').deleteMany({ _id: { $in: made as any[] } });
+      await connection.collection('trip_members').deleteMany({ tripId: { $in: made } });
+    });
+
+    it('a trip created with a start date already gone is EXPIRED; a future one stays PLANNING', async () => {
+      expect((await createTrip(ymd(-3), ymd(2))).status).toBe('EXPIRED');
+      expect((await createTrip(ymd(0), ymd(2))).status).toBe('PLANNING');
+    });
+
+    it('a PLANNING trip is EXPIRED when read after its start date passes; other statuses are kept', async () => {
+      const planning = await createTrip(ymd(5), ymd(7));
+      const upcoming = await createTrip(ymd(5), ymd(7));
+      await request(app.getHttpServer())
+        .patch(`/api/v1/trips/${upcoming.id}/status`)
+        .set('Authorization', `Bearer ${userToken}`)
+        .send({ status: 'UPCOMING' })
+        .expect(200);
+      // Simulate time passing: move both start dates into the past directly in the DB.
+      await connection
+        .collection('trips')
+        .updateMany({ _id: { $in: [planning.id, upcoming.id] } as any }, { $set: { startDate: ymd(-1) } });
+
+      const list = await request(app.getHttpServer())
+        .get('/api/v1/trips?status=PLANNING&limit=100')
+        .set('Authorization', `Bearer ${userToken}`)
+        .expect(200);
+      expect(list.body.data.map((t: any) => t.id)).not.toContain(planning.id);
+
+      const one = await request(app.getHttpServer())
+        .get(`/api/v1/trips/${planning.id}`)
+        .set('Authorization', `Bearer ${userToken}`)
+        .expect(200);
+      expect(one.body.data.status).toBe('EXPIRED');
+
+      const other = await request(app.getHttpServer())
+        .get(`/api/v1/trips/${upcoming.id}`)
+        .set('Authorization', `Bearer ${userToken}`)
+        .expect(200);
+      expect(other.body.data.status).toBe('UPCOMING');
+    });
+
+    it('moving an EXPIRED trip to a future start date puts it back in PLANNING', async () => {
+      const trip = await createTrip(ymd(-2), ymd(1));
+      expect(trip.status).toBe('EXPIRED');
+      const res = await request(app.getHttpServer())
+        .put(`/api/v1/trips/${trip.id}`)
+        .set('Authorization', `Bearer ${userToken}`)
+        .send({ startDate: ymd(10), endDate: ymd(12) })
+        .expect(200);
+      expect(res.body.data.status).toBe('PLANNING');
+    });
+
+    it('the hourly sweep expires stale planning trips without anyone reading them', async () => {
+      const trip = await createTrip(ymd(4), ymd(6));
+      await connection.collection('trips').updateOne({ _id: trip.id as any }, { $set: { startDate: ymd(-4) } });
+      await app.get(TripsService).expirePlanningTrips();
+      const doc = await connection.collection('trips').findOne({ _id: trip.id as any });
+      expect(doc?.status).toBe('EXPIRED');
     });
   });
 

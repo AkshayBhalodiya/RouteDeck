@@ -56,6 +56,8 @@ export enum TripStatus {
   COMPLETED = 'COMPLETED',
   CANCELLED = 'CANCELLED',
   ARCHIVED = 'ARCHIVED',
+  /** Was still PLANNING when its start date passed. */
+  EXPIRED = 'EXPIRED',
 }
 
 export enum TripRole {
