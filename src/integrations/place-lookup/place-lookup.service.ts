@@ -72,6 +72,38 @@ export interface LookupDestination {
   longitude?: number | null;
 }
 
+/** Kinds of places the admin can ask suggestions for → Geoapify categories. */
+export const SUGGESTION_GROUPS = {
+  sights: 'tourism.sights,tourism.attraction,heritage,entertainment.museum,entertainment.culture',
+  temples: 'religion.place_of_worship',
+  nature: 'natural,national_park,leisure.park,beach',
+  food: 'catering.restaurant,catering.cafe',
+  shopping: 'commercial.marketplace,commercial.shopping_mall,commercial.gift_and_souvenir',
+  activities: 'activity,entertainment.zoo,entertainment.theme_park,entertainment.water_park,sport.stadium',
+} as const;
+export type SuggestionGroup = keyof typeof SUGGESTION_GROUPS;
+
+const SUGGESTION_LIMIT = 60;
+const SUGGESTION_RADIUS_M: Record<string, number> = {
+  CITY: 15_000,
+  ISLAND: 30_000,
+  TOURIST_REGION: 40_000,
+  STATE: 50_000,
+  COUNTRY: 50_000,
+};
+
+export interface NearbySuggestion {
+  placeId: string;
+  name: string;
+  address: string;
+  latitude: number;
+  longitude: number;
+  category: string | null;
+  distanceM: number | null;
+  /** Has a Wikipedia or Wikidata link, so it is probably a known sight. */
+  wellKnown: boolean;
+}
+
 export interface LookupCandidate {
   placeId: string;
   name: string;
@@ -132,6 +164,65 @@ export class PlaceLookupService {
       }));
     this.toCache(cacheKey, results);
     return results;
+  }
+
+  // ==================== NEARBY (suggested places for a destination) ====================
+
+  /**
+   * Places of one kind around a destination (Geoapify Places API). 60 results cost
+   * 4 credits. Places with a Wikipedia or Wikidata link come first: they are usually
+   * the well-known ones.
+   */
+  async nearby(
+    destination: LookupDestination & { type?: string },
+    group: SuggestionGroup = 'sights',
+  ): Promise<NearbySuggestion[]> {
+    const lat = destination?.latitude;
+    const lon = destination?.longitude;
+    if (typeof lat !== 'number' || typeof lon !== 'number') {
+      throw new BadRequestException('The destination has no map position (latitude and longitude), so places cannot be suggested');
+    }
+    const categories = SUGGESTION_GROUPS[group];
+    if (!categories) throw new BadRequestException(`Unknown place group "${group}"`);
+    const radius = SUGGESTION_RADIUS_M[destination.type || ''] || SUGGESTION_RADIUS_M.CITY;
+    const params = new URLSearchParams({
+      categories,
+      filter: `circle:${lon},${lat},${radius}`,
+      bias: `proximity:${lon},${lat}`,
+      limit: String(SUGGESTION_LIMIT),
+      lang: 'en',
+    });
+    const cacheKey = `n:${params.toString()}`;
+    const cached = this.fromCache(cacheKey);
+    if (cached) return cached;
+
+    const data = await this.geoapify(`/v2/places?${params}`);
+    const seen = new Set<string>();
+    const out: NearbySuggestion[] = [];
+    for (const f of data?.features || []) {
+      const p = f?.properties || {};
+      const raw = p.datasource?.raw || {};
+      const name = String(p.name || p.name_international?.en || raw['name:en'] || '').trim();
+      const latitude = typeof p.lat === 'number' ? p.lat : f?.geometry?.coordinates?.[1];
+      const longitude = typeof p.lon === 'number' ? p.lon : f?.geometry?.coordinates?.[0];
+      if (!name || !p.place_id || typeof latitude !== 'number' || typeof longitude !== 'number') continue;
+      const key = name.toLowerCase();
+      if (seen.has(key)) continue;
+      seen.add(key);
+      out.push({
+        placeId: String(p.place_id),
+        name,
+        address: String(p.address_line2 || p.formatted || '').trim(),
+        latitude,
+        longitude,
+        category: mapCategory(p.categories) || null,
+        distanceM: typeof p.distance === 'number' ? Math.round(p.distance) : null,
+        wellKnown: !!(p.wiki_and_media?.wikipedia || p.wiki_and_media?.wikidata || raw.wikipedia || raw.wikidata),
+      });
+    }
+    out.sort((a, b) => Number(b.wellKnown) - Number(a.wellKnown) || (a.distanceM ?? 0) - (b.distanceM ?? 0));
+    this.toCache(cacheKey, out);
+    return out;
   }
 
   // ==================== DETAILS ====================

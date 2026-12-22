@@ -44,6 +44,9 @@ export function configureApp(app: NestExpressApplication) {
   httpAdapter.get('/admin/place-editor.js', (_req: any, res: any) => {
     res.sendFile(path.join(adminDir, 'place-editor.js'));
   });
+  httpAdapter.get('/admin/quick-add.js', (_req: any, res: any) => {
+    res.sendFile(path.join(adminDir, 'quick-add.js'));
+  });
 
   app.useStaticAssets(path.join(process.cwd(), 'uploads'), {
     prefix: '/uploads/',

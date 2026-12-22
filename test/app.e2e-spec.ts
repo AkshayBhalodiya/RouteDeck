@@ -1609,6 +1609,184 @@ describe('RouteDeck Backend End-to-End Tests (MongoDB)', () => {
     });
   });
 
+  describe('13. Quick add places to a destination', () => {
+    const realFetch = global.fetch;
+    const calls: string[] = [];
+    const json = (body: any, status = 200) =>
+      Promise.resolve(new Response(JSON.stringify(body), { status, headers: { 'Content-Type': 'application/json' } }));
+    const geo: Record<string, any> = {
+      'qa-1': { name: `QA Fort ${runId}`, lat: 15.501, lon: 73.801, categories: ['tourism', 'tourism.sights', 'tourism.sights.fort'], wiki: 'en:QA Fort' },
+      'qa-2': { name: `QA Spice Garden ${runId}`, lat: 15.502, lon: 73.802, categories: ['leisure', 'leisure.park'], phone: '0832 123456', website: 'http://spice.example' },
+      'qa-3': { name: `QA Temple ${runId}`, lat: 15.503, lon: 73.803, categories: ['religion', 'religion.place_of_worship'] },
+    };
+
+    beforeAll(() => {
+      jest.spyOn(global, 'fetch').mockImplementation((input: any, init?: any) => {
+        const url = String(input?.url || input);
+        if (!/geoapify|wikipedia/.test(url)) return realFetch(input, init);
+        calls.push(url);
+        const u = new URL(url);
+        if (u.pathname === '/v2/places') {
+          return json({
+            type: 'FeatureCollection',
+            features: [
+              ...['qa-2', 'qa-1', 'qa-3'].map((id, i) => ({
+                type: 'Feature',
+                properties: {
+                  place_id: id,
+                  name: geo[id].name,
+                  lat: geo[id].lat,
+                  lon: geo[id].lon,
+                  address_line2: 'Goa, India',
+                  categories: geo[id].categories,
+                  distance: 1000 * (i + 1),
+                  datasource: { raw: geo[id].wiki ? { wikipedia: geo[id].wiki } : {} },
+                },
+              })),
+              { type: 'Feature', properties: { place_id: 'qa-noname', lat: 15.5, lon: 73.8 } },
+              { type: 'Feature', properties: { place_id: 'qa-dupe', name: geo['qa-1'].name, lat: 15.5, lon: 73.8 } },
+            ],
+          });
+        }
+        if (u.pathname === '/v2/place-details') {
+          const id = u.searchParams.get('id') || '';
+          const g = geo[id];
+          if (!g) return json({}, 404);
+          return json({
+            features: [
+              {
+                properties: {
+                  feature_type: 'details',
+                  place_id: id,
+                  name: g.name,
+                  formatted: `${g.name}, Goa, India`,
+                  lat: g.lat,
+                  lon: g.lon,
+                  categories: g.categories,
+                  opening_hours: 'Mo-Su 09:00-18:00',
+                  website: g.website,
+                  contact: g.phone ? { phone: g.phone } : undefined,
+                  wiki_and_media: g.wiki ? { wikipedia: g.wiki } : undefined,
+                  datasource: { raw: {} },
+                },
+              },
+            ],
+          });
+        }
+        if (u.hostname === 'en.wikipedia.org' && u.searchParams.get('list') === 'geosearch') {
+          return json({ query: { geosearch: [] } });
+        }
+        if (u.hostname === 'en.wikipedia.org') {
+          return json({
+            query: {
+              pages: [
+                {
+                  title: 'QA Fort',
+                  fullurl: 'https://en.wikipedia.org/wiki/QA_Fort',
+                  description: 'fort in Goa',
+                  extract: 'QA Fort is a fort in Goa.',
+                  pageimage: 'QA_Fort.jpg',
+                },
+              ],
+            },
+          });
+        }
+        return json({}, 404);
+      });
+    });
+    afterAll(async () => {
+      jest.restoreAllMocks();
+      await connection.collection('places').deleteMany({ name: { $regex: `${runId}$` } });
+    });
+
+    it('Suggests places around the destination, adds the picked ones as drafts without photos, and skips ones already added', async () => {
+      const editor = () => ({ Authorization: `Bearer ${editorToken}` });
+      const lookup = app.get(PlaceLookupService);
+      Object.defineProperty(lookup, 'apiKey', { get: () => 'test-key', configurable: true });
+      lookup.clearCache();
+
+      // An existing place with the same name as qa-3.
+      await request(app.getHttpServer())
+        .post('/api/v1/admin/places')
+        .set(editor())
+        .send({ destinationId, name: geo['qa-3'].name, slug: `qa-temple-${runId}`, category: 'RELIGIOUS_PLACE', latitude: 15.5031, longitude: 73.8031 })
+        .expect(201);
+
+      const sug = await request(app.getHttpServer())
+        .get(`/api/v1/admin/destinations/${destinationId}/place-suggestions?group=sights`)
+        .set(editor())
+        .expect(200);
+      const placesUrl = new URL(calls.find((c) => c.includes('/v2/places'))!);
+      expect(placesUrl.searchParams.get('categories')).toContain('tourism.sights');
+      expect(placesUrl.searchParams.get('filter')).toMatch(/^circle:/);
+      const results = sug.body.data.results;
+      // Unnamed and duplicate names are dropped; well-known (Wikipedia) first.
+      expect(results.map((r: any) => r.placeId)).toEqual(['qa-1', 'qa-2', 'qa-3']);
+      expect(results[0]).toMatchObject({ wellKnown: true, category: 'HISTORICAL_PLACE', alreadyAdded: false });
+      expect(results[2]).toMatchObject({ alreadyAdded: true });
+      expect(results[2].existingId).toBeTruthy();
+
+      const add = await request(app.getHttpServer())
+        .post(`/api/v1/admin/destinations/${destinationId}/places/quick-add`)
+        .set(editor())
+        .send({ placeIds: ['qa-1', 'qa-2', 'qa-3', 'qa-missing'] })
+        .expect(200);
+      expect(add.body.data).toMatchObject({ added: 2, skipped: 1, failed: 1 });
+      const [fort, garden, temple, missing] = add.body.data.results;
+      expect(fort).toMatchObject({ status: 'added', name: geo['qa-1'].name });
+      expect(fort.filled).toEqual(expect.arrayContaining(['description', 'hours']));
+      expect(garden.status).toBe('added');
+      expect(garden.notes.join(' ')).toContain('country code');
+      expect(temple.status).toBe('skipped');
+      expect(missing.status).toBe('failed');
+
+      const saved = await request(app.getHttpServer()).get(`/api/v1/admin/places/${fort.id}`).set(editor()).expect(200);
+      expect(saved.body.data).toMatchObject({
+        publishState: 'DRAFT',
+        category: 'HISTORICAL_PLACE',
+        provider: 'geoapify',
+        providerPlaceId: 'qa-1',
+        description: 'QA Fort is a fort in Goa.',
+        shortDescription: 'Fort in Goa',
+      });
+      expect(saved.body.data.media || []).toHaveLength(0);
+      expect(saved.body.data.openingHours.weekly).toHaveLength(7);
+      const gardenDoc = await request(app.getHttpServer()).get(`/api/v1/admin/places/${garden.id}`).set(editor()).expect(200);
+      expect(gardenDoc.body.data.category).toBe('NATURE_PARK');
+      expect(gardenDoc.body.data.contactInfo?.website).toBe('https://spice.example');
+
+      // A second pass skips them, and the suggestions now show them as added.
+      const again = await request(app.getHttpServer())
+        .post(`/api/v1/admin/destinations/${destinationId}/places/quick-add`)
+        .set(editor())
+        .send({ placeIds: ['qa-1'] })
+        .expect(200);
+      expect(again.body.data.results[0]).toMatchObject({ status: 'skipped', existingId: fort.id });
+      const sug2 = await request(app.getHttpServer())
+        .get(`/api/v1/admin/destinations/${destinationId}/place-suggestions?group=sights`)
+        .set(editor())
+        .expect(200);
+      expect(sug2.body.data.results.every((r: any) => r.alreadyAdded)).toBe(true);
+
+      const audit = await connection.collection('audit_logs').countDocuments({ targetId: fort.id, action: 'PLACE_CREATED' });
+      expect(audit).toBe(1);
+
+      await request(app.getHttpServer())
+        .post(`/api/v1/admin/destinations/${destinationId}/places/quick-add`)
+        .set(editor())
+        .send({ placeIds: ['a', 'b', 'c', 'd', 'e', 'f'] })
+        .expect(400);
+      await request(app.getHttpServer())
+        .get(`/api/v1/admin/destinations/${destinationId}/place-suggestions?group=nope`)
+        .set(editor())
+        .expect(400);
+      await request(app.getHttpServer())
+        .get(`/api/v1/admin/destinations/${destinationId}/place-suggestions`)
+        .set('Authorization', `Bearer ${userToken}`)
+        .expect(403);
+    });
+  });
+
   describe('5. AI Planner, Travel Integrations & Account Lifecycle', () => {
     it('AI Planner: generate (202), poll job, modify, and save', async () => {
       const genRes = await request(app.getHttpServer())
