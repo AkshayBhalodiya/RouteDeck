@@ -111,6 +111,7 @@ import {
   UserPreferenceDocument,
 } from '../../database/schemas/user-preference.schema';
 import { User, UserDocument } from '../../database/schemas/user.schema';
+import { PlaceLookupService } from '../../integrations/place-lookup/place-lookup.service';
 import { DestinationsService } from '../destinations/destinations.service';
 import {
   CreateDestinationDto,
@@ -430,6 +431,25 @@ export class AdminCreateNotificationDto {
   type?: NotificationType = NotificationType.TRIP_REMINDER;
 }
 
+export class PlaceLookupSearchQueryDto {
+  @ApiProperty({ example: 'City Palace' })
+  @IsString()
+  @Length(2, 200)
+  q: string;
+
+  @ApiPropertyOptional({ description: 'Search near this destination' })
+  @IsOptional()
+  @IsString()
+  destinationId?: string;
+}
+
+export class PlaceLookupDetailsQueryDto {
+  @ApiProperty({ description: 'placeId from the search results' })
+  @IsString()
+  @Length(1, 300)
+  placeId: string;
+}
+
 @ApiTags('Admin')
 @ApiBearerAuth('access-token')
 @Roles(UserRole.ADMIN)
@@ -462,6 +482,7 @@ export class AdminController {
     private readonly importService: AdminImportService,
     private readonly auditService: AuditService,
     private readonly exportService: AdminExportService,
+    private readonly placeLookup: PlaceLookupService,
   ) {}
 
   private async logAdminAction(
@@ -764,6 +785,33 @@ export class AdminController {
     const quality = qualityFilter(missing || [], !!unverified);
     if (quality) and.push(quality);
     return { rest: rest as ListPlacesQueryDto, extra: and.length ? { $and: and } : null };
+  }
+
+  // ==================== FETCH DETAILS (Geoapify + Wikipedia) ====================
+  @Get('place-lookup/search')
+  @Roles(UserRole.ADMIN, UserRole.EDITOR)
+  @ResponseMessage('Place lookup results')
+  @ApiOperation({
+    summary:
+      'Fetch details, step 1: find places by name near the destination (Geoapify, 1 credit). Nothing is saved (Admin, Editor)',
+  })
+  async placeLookupSearch(@Query() query: PlaceLookupSearchQueryDto) {
+    const destination = query.destinationId
+      ? await this.destinationModel.findById(query.destinationId).select('name latitude longitude').lean().exec()
+      : null;
+    if (query.destinationId && !destination) throw new NotFoundException('Destination not found');
+    return { results: await this.placeLookup.search(query.q, destination) };
+  }
+
+  @Get('place-lookup/details')
+  @Roles(UserRole.ADMIN, UserRole.EDITOR)
+  @ResponseMessage('Place details fetched')
+  @ApiOperation({
+    summary:
+      'Fetch details, step 2: suggested place fields from Geoapify (1 credit) and Wikipedia for the editor to check. Nothing is saved (Admin, Editor)',
+  })
+  placeLookupDetails(@Query() query: PlaceLookupDetailsQueryDto) {
+    return this.placeLookup.details(query.placeId);
   }
 
   @Get('places/quality')

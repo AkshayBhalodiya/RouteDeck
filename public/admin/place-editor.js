@@ -51,6 +51,8 @@ const pe = {
   saving: false,
   errors: [],
   uploads: 0,
+  /** "Fetch details": { step: idle|searching|results|loading|review|done, results, details, picks, error } */
+  fetch: { step: 'idle' },
 };
 
 // ==================== HELPERS ====================
@@ -149,6 +151,8 @@ function peFormFromPlace(p) {
       website: contact.website || '',
       bookingUrl: p?.bookingUrl || '',
     },
+    /** Where "Fetch details" got the data from (saved as provider / providerPlaceId). */
+    source: p?.provider ? { provider: p.provider, providerPlaceId: p.providerPlaceId || null } : null,
   };
 }
 
@@ -190,6 +194,7 @@ async function openPlaceModal(placeOrId = null, opts = {}) {
   pe.errors = [];
   pe.tab = PE_SECTIONS.some(([k]) => k === opts.tab) ? opts.tab : 'basic';
   pe.report = opts.report && pe.place ? opts.report : null;
+  pe.fetch = { step: 'idle' };
   peRenderShell();
   $('place-modal').classList.remove('hidden');
 }
@@ -314,6 +319,7 @@ const PE_RENDERERS = {
         ${field('Name', `<input data-bind="basic.name" value="${escapeHtml(b.name)}" maxlength="200" required />`)}
         ${field('Slug', `<input data-bind="basic.slug" value="${escapeHtml(b.slug)}" maxlength="200" required />`, pe.id ? 'Changing the slug changes import/export matching.' : 'Filled from the name.')}
       </div>
+      <div class="pe-fetch" id="pe-fetch-box">${peFetchHtml()}</div>
       <div class="form-row">
         ${field('Category', `<select data-bind="basic.category">${cats.map((c) => `<option value="${escapeHtml(c.value)}" ${c.value === b.category ? 'selected' : ''}>${peIsEmoji(c.icon) ? `${escapeHtml(c.icon)} ` : ''}${escapeHtml(c.label)}${c.active ? '' : ' (turned off)'}</option>`).join('')}</select>`)}
         ${field('Destination', `<select data-bind="basic.destinationId">${destinationsCache.map((d) => `<option value="${escapeHtml(d.id)}" ${d.id === b.destinationId ? 'selected' : ''}>${escapeHtml(d.name)} (${escapeHtml(d.countryCode)})</option>`).join('')}</select>`)}
@@ -724,6 +730,220 @@ async function peReverseGeocode() {
   }
 }
 
+// ==================== FETCH DETAILS (Geoapify + Wikipedia, via the server) ====================
+
+/** Rows the review step can offer, in the order shown. */
+const PE_FETCH_FIELDS = [
+  ['name', 'Name'],
+  ['category', 'Category'],
+  ['shortDescription', 'Short description'],
+  ['description', 'Long description'],
+  ['address', 'Address'],
+  ['pin', 'Map pin'],
+  ['media', 'Photo'],
+  ['openingHours', 'Opening hours'],
+  ['phone', 'Phone'],
+  ['email', 'Email'],
+  ['website', 'Website'],
+  ['facilities', 'Facilities'],
+];
+
+function peFetchHtml() {
+  const f = pe.fetch;
+  const intro = `<div class="pe-fetch-head">
+      <button type="button" class="btn btn-secondary btn-sm" id="pe-fetch-btn" ${f.step === 'searching' || f.step === 'loading' ? 'disabled' : ''}>Fetch details</button>
+      <small class="field-hint">Looks up the name above on OpenStreetMap (Geoapify) and Wikipedia. You choose what to fill in, then check it and save.</small>
+    </div>`;
+  if (f.step === 'idle') return intro;
+  if (f.step === 'searching' || f.step === 'loading') {
+    return `${intro}<div class="pe-muted">${f.step === 'searching' ? 'Searching…' : 'Fetching details…'}</div>`;
+  }
+  if (f.step === 'error') return `${intro}<div class="pe-fetch-error">${escapeHtml(f.error)}</div>`;
+  if (f.step === 'results') {
+    return `${intro}<div class="pe-fetch-list">
+        <div class="pe-muted">Pick the right place:</div>
+        ${f.results
+          .map(
+            (r, i) => `<button type="button" class="pe-map-result" data-fetch-pick="${i}">
+              <strong>${escapeHtml(r.name || r.address)}</strong>${r.address && r.address !== r.name ? ` · ${escapeHtml(r.address)}` : ''}
+            </button>`,
+          )
+          .join('')}
+        <button type="button" class="btn btn-secondary btn-sm" id="pe-fetch-cancel">Cancel</button>
+      </div>`;
+  }
+  const attribution = `<div class="pe-fetch-credit">Data: <a href="https://www.geoapify.com/" target="_blank" rel="noopener">Geoapify</a>, © <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener">OpenStreetMap contributors</a>${
+    f.details?.wikipedia ? `, <a href="${escapeHtml(f.details.wikipedia.url)}" target="_blank" rel="noopener">Wikipedia: ${escapeHtml(f.details.wikipedia.title)}</a>` : ''
+  }</div>`;
+  const notes = (f.details?.notes || []).length
+    ? `<ul class="pe-fetch-notes">${f.details.notes.map((n) => `<li>${escapeHtml(n)}</li>`).join('')}</ul>`
+    : '';
+  if (f.step === 'done') {
+    return `${intro}<div class="pe-fetch-done">Filled ${f.applied} field${f.applied === 1 ? '' : 's'}. Check each tab before you save.</div>${notes}${attribution}`;
+  }
+  // review
+  const rows = PE_FETCH_FIELDS.filter(([k]) => k in f.offer);
+  return `${intro}<div class="pe-fetch-review">
+      <div class="pe-muted">Found ${rows.length} field${rows.length === 1 ? '' : 's'}. Ticked fields will be filled in. Fields you already filled are not ticked.</div>
+      <table class="pe-fetch-table"><tbody>
+        ${rows
+          .map(
+            ([k, label]) => `<tr>
+              <td><input type="checkbox" data-fetch-field="${k}" id="pe-ff-${k}" ${f.picks[k] ? 'checked' : ''} /></td>
+              <td><label for="pe-ff-${k}"><strong>${label}</strong></label>${f.offer[k].replaces ? ' <span class="pe-fetch-replaces">replaces current</span>' : ''}</td>
+              <td class="pe-fetch-value">${f.offer[k].html}</td>
+            </tr>`,
+          )
+          .join('')}
+      </tbody></table>
+      ${notes}
+      <div class="pe-fetch-actions">
+        <button type="button" class="btn btn-primary btn-sm" id="pe-fetch-apply" ${Object.values(f.picks).some(Boolean) ? '' : 'disabled'}>Fill in ticked fields</button>
+        <button type="button" class="btn btn-secondary btn-sm" id="pe-fetch-cancel">Cancel</button>
+      </div>
+      ${attribution}
+    </div>`;
+}
+
+function peRenderFetch() {
+  const box = $('pe-fetch-box');
+  if (box) box.innerHTML = peFetchHtml();
+}
+
+async function peFetchSearch() {
+  const q = pe.form.basic.name.trim();
+  if (q.length < 2) {
+    pe.fetch = { step: 'error', error: 'Type the place name first, then press Fetch details.' };
+    return peRenderFetch();
+  }
+  pe.fetch = { step: 'searching' };
+  peRenderFetch();
+  try {
+    const dest = pe.form.basic.destinationId;
+    const res = await api(`/admin/place-lookup/search?q=${encodeURIComponent(q)}${dest ? `&destinationId=${encodeURIComponent(dest)}` : ''}`);
+    const results = res.data.results || [];
+    pe.fetch = results.length
+      ? { step: 'results', results }
+      : { step: 'error', error: `Nothing called "${q}" was found near ${peDest()?.name || 'this destination'}. Try a shorter or different name.` };
+  } catch (err) {
+    pe.fetch = { step: 'error', error: err.message };
+  }
+  peRenderFetch();
+}
+
+async function peFetchDetails(candidate) {
+  if (!candidate) return;
+  pe.fetch = { ...pe.fetch, step: 'loading' };
+  peRenderFetch();
+  try {
+    const res = await api(`/admin/place-lookup/details?placeId=${encodeURIComponent(candidate.placeId)}`);
+    pe.fetch = { step: 'review', details: res.data, ...peFetchOffer(res.data.fields) };
+  } catch (err) {
+    pe.fetch = { step: 'error', error: err.message };
+  }
+  peRenderFetch();
+}
+
+/** What can be filled, how it looks, and whether it is ticked by default (only when the form field is empty). */
+function peFetchOffer(fd) {
+  const f = pe.form;
+  const offer = {};
+  const picks = {};
+  const add = (key, html, current) => {
+    offer[key] = { html, replaces: !!current };
+    picks[key] = !current;
+  };
+  const text = (v, max = 160) => escapeHtml(v.length > max ? `${v.slice(0, max)}…` : v);
+
+  if (fd.name && fd.name !== f.basic.name.trim()) add('name', text(fd.name), f.basic.name.trim());
+  if (fd.category && fd.category !== f.basic.category) {
+    const cat = pe.master.CATEGORY.find((c) => c.value === fd.category && c.active);
+    // A new place starts with the first category selected, so it does not count as filled.
+    if (cat) add('category', escapeHtml(cat.label), pe.id ? f.basic.category : '');
+  }
+  if (fd.shortDescription) add('shortDescription', text(fd.shortDescription), f.basic.shortDescription.trim());
+  if (fd.description) add('description', text(fd.description, 240), f.basic.description.trim());
+  if (fd.address) add('address', text(fd.address), f.location.address.trim());
+  if (typeof fd.latitude === 'number' && typeof fd.longitude === 'number') {
+    add('pin', `${fd.latitude.toFixed(5)}, ${fd.longitude.toFixed(5)}`, f.location.latitude != null ? 'set' : '');
+  }
+  const photo = fd.media?.[0];
+  if (photo && !f.media.some((m) => m.url === photo.url)) {
+    offer.media = {
+      html: `<span class="pe-fetch-photo"><img src="${escapeHtml(photo.url)}" alt="" loading="lazy" /><small>${escapeHtml(photo.credit)}</small></span>`,
+      replaces: false,
+    };
+    picks.media = true; // photos are added, never replaced
+  }
+  if (fd.openingHours) {
+    const weekly = fd.openingHours.weekly || [];
+    const dayText = (d) => (d.closed ? 'closed' : d.periods.map((p) => `${p.open}–${p.close}`).join(', '));
+    const same = weekly.length === 7 && weekly.every((d) => dayText(d) === dayText(weekly[0]));
+    const html = same
+      ? `Every day: ${escapeHtml(dayText(weekly[0]))}`
+      : weekly.length
+        ? weekly.map((d) => `${escapeHtml(peEnumLabel('days', d.day))}: ${escapeHtml(dayText(d))}`).join('<br />')
+        : text(fd.openingHours.note || '');
+    add('openingHours', html, peSectionFilled('hours') || f.hours.note.trim() ? 'set' : '');
+  }
+  if (fd.phone) add('phone', text(fd.phone), f.contact.phone.trim());
+  if (fd.email) add('email', text(fd.email), f.contact.email.trim());
+  if (fd.website) add('website', text(fd.website), f.contact.website.trim());
+  const newFacilities = (fd.facilities || []).filter((x) => !f.facilities.includes(x) && pe.master.FACILITY.some((m) => m.value === x && m.active));
+  if (newFacilities.length) {
+    offer.facilities = { html: newFacilities.map((x) => escapeHtml(peMasterLabel('FACILITY', x))).join(', '), replaces: false };
+    picks.facilities = true; // facilities are added to the list
+  }
+  return { offer, picks, fields: fd };
+}
+
+function peFetchApply() {
+  const { picks, fields: fd, details } = pe.fetch;
+  const f = pe.form;
+  let applied = 0;
+  const on = (k) => picks[k] && (applied += 1);
+  if (on('name')) {
+    f.basic.name = fd.name;
+    if (!pe.id) f.basic.slug = slugify(fd.name);
+  }
+  if (on('category')) f.basic.category = fd.category;
+  if (on('shortDescription')) f.basic.shortDescription = fd.shortDescription.slice(0, 200);
+  if (on('description')) f.basic.description = fd.description;
+  if (on('address')) f.location.address = fd.address.slice(0, 300);
+  if (on('pin')) {
+    f.location.latitude = fd.latitude;
+    f.location.longitude = fd.longitude;
+  }
+  if (on('media')) {
+    const photo = fd.media[0];
+    f.media.push({ url: photo.url, caption: photo.caption || '', credit: photo.credit, isCover: !f.media.some((m) => m.isCover) });
+  }
+  if (on('openingHours')) {
+    const weekly = fd.openingHours.weekly || [];
+    if (weekly.length) {
+      PE_DAYS.forEach((d) => (f.hours.weekly[d] = peEmptyDay()));
+      weekly.forEach((w) => {
+        f.hours.weekly[w.day] = { closed: !!w.closed, periods: (w.periods || []).map((p) => ({ ...p })) };
+      });
+    }
+    if (fd.openingHours.note) f.hours.note = fd.openingHours.note;
+  }
+  if (on('phone')) f.contact.phone = fd.phone;
+  if (on('email')) f.contact.email = fd.email;
+  if (on('website')) f.contact.website = fd.website;
+  if (on('facilities')) {
+    (fd.facilities || []).forEach((x) => {
+      if (!f.facilities.includes(x) && pe.master.FACILITY.some((m) => m.value === x && m.active)) f.facilities.push(x);
+    });
+  }
+  if (!applied) return;
+  f.source = { provider: details.source.provider, providerPlaceId: details.source.providerPlaceId };
+  pe.dirty = true;
+  pe.fetch = { step: 'done', applied, details };
+  peRenderShell();
+  showToast(`Filled ${applied} field${applied === 1 ? '' : 's'} from Fetch details`);
+}
+
 // ==================== MEDIA ====================
 
 function peImageSize(file) {
@@ -950,6 +1170,7 @@ function pePayload() {
     contactInfo: Object.keys(contactInfo).length ? contactInfo : null,
     website: null,
     bookingUrl: str(f.contact.bookingUrl),
+    ...(f.source?.provider ? { provider: f.source.provider, providerPlaceId: f.source.providerPlaceId || null } : {}),
   };
   // A new place has nothing to clear.
   if (!pe.id) Object.keys(payload).forEach((k) => payload[k] === null && delete payload[k]);
@@ -1141,6 +1362,12 @@ panels.addEventListener('change', (e) => {
     peRenderPanel('media');
   }
   if (t.id === 'pe-file') peUploadFiles(t.files);
+  if (t.dataset.fetchField) {
+    pe.fetch.picks[t.dataset.fetchField] = t.checked;
+    const apply = $('pe-fetch-apply');
+    if (apply) apply.disabled = !Object.values(pe.fetch.picks).some(Boolean);
+    return;
+  }
   if (panel) peRenderTabs();
 });
 
@@ -1191,6 +1418,19 @@ panels.addEventListener('click', (e) => {
     return;
   } else if (b.id === 'pe-map-fill') {
     peReverseGeocode();
+    return;
+  } else if (b.id === 'pe-fetch-btn') {
+    peFetchSearch();
+    return;
+  } else if (ds.fetchPick !== undefined) {
+    peFetchDetails(pe.fetch.results[+ds.fetchPick]);
+    return;
+  } else if (b.id === 'pe-fetch-apply') {
+    peFetchApply();
+    return;
+  } else if (b.id === 'pe-fetch-cancel') {
+    pe.fetch = { step: 'idle' };
+    peRenderFetch();
     return;
   } else if (b.classList.contains('pe-map-result')) {
     peSetPin(Number(ds.lat), Number(ds.lon), true);
