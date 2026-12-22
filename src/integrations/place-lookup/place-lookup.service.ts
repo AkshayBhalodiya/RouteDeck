@@ -1,0 +1,538 @@
+import {
+  BadRequestException,
+  Injectable,
+  Logger,
+  NotFoundException,
+  ServiceUnavailableException,
+} from '@nestjs/common';
+import { ConfigService } from '@nestjs/config';
+import { PlaceCategory, PlaceFacility } from '../../common/enums';
+import { parseOsmOpeningHours } from './osm-opening-hours';
+
+/**
+ * "Fetch details" for the admin place editor.
+ *
+ * Geoapify (OpenStreetMap data) gives the name, address, pin, category, hours,
+ * phone and website. Wikipedia gives a description and a photo from Wikimedia
+ * Commons with its licence. Nothing is saved here: the admin checks the
+ * suggested values in the editor and saves the place as usual.
+ *
+ * The Geoapify key stays on the server (GEOAPIFY_API_KEY). Each search costs
+ * 1 Geoapify credit and each details lookup 1 credit; the free plan has 3,000
+ * credits a day. Answers are cached in memory for an hour.
+ */
+
+const GEOAPIFY = 'https://api.geoapify.com';
+const WIKI_API = 'https://en.wikipedia.org/w/api.php';
+const USER_AGENT = 'RouteDeck-Admin/1.0 (place details lookup)';
+const CACHE_MS = 60 * 60 * 1000;
+const CACHE_MAX = 300;
+const SEARCH_RADIUS_M = 50_000;
+const MIN_PHOTO_WIDTH = 600;
+
+export const PLACE_LOOKUP_ATTRIBUTION = [
+  { text: 'Powered by Geoapify', url: 'https://www.geoapify.com/' },
+  { text: '© OpenStreetMap contributors (ODbL)', url: 'https://www.openstreetmap.org/copyright' },
+];
+
+/** Geoapify category prefixes → place category, most specific first. */
+const CATEGORY_MAP: [string, PlaceCategory][] = [
+  ['entertainment.museum', PlaceCategory.MUSEUM],
+  ['entertainment.culture', PlaceCategory.MUSEUM],
+  ['catering.cafe', PlaceCategory.CAFE],
+  ['catering', PlaceCategory.RESTAURANT],
+  ['religion', PlaceCategory.RELIGIOUS_PLACE],
+  ['building.place_of_worship', PlaceCategory.RELIGIOUS_PLACE],
+  ['beach', PlaceCategory.BEACH],
+  ['heritage', PlaceCategory.HISTORICAL_PLACE],
+  ['tourism.sights.castle', PlaceCategory.HISTORICAL_PLACE],
+  ['tourism.sights.fort', PlaceCategory.HISTORICAL_PLACE],
+  ['tourism.sights.memorial', PlaceCategory.HISTORICAL_PLACE],
+  ['tourism.sights.archaeological_site', PlaceCategory.HISTORICAL_PLACE],
+  ['tourism.sights.ruines', PlaceCategory.HISTORICAL_PLACE],
+  ['tourism.sights.city_gate', PlaceCategory.HISTORICAL_PLACE],
+  ['building.historic', PlaceCategory.HISTORICAL_PLACE],
+  ['tourism.sights.place_of_worship', PlaceCategory.RELIGIOUS_PLACE],
+  ['national_park', PlaceCategory.NATURE_PARK],
+  ['natural', PlaceCategory.NATURE_PARK],
+  ['leisure.park', PlaceCategory.NATURE_PARK],
+  ['commercial', PlaceCategory.SHOPPING],
+  ['activity', PlaceCategory.ADVENTURE_ACTIVITY],
+  ['sport', PlaceCategory.ADVENTURE_ACTIVITY],
+  ['entertainment', PlaceCategory.ENTERTAINMENT],
+  ['tourism', PlaceCategory.TOURIST_ATTRACTION],
+];
+
+/** Photo licences that allow reuse with credit. */
+const OPEN_LICENCE = /^(cc[ -]by(-sa)?([ -][\d.]+)?|cc0|public domain|pd\b)/i;
+
+export interface LookupDestination {
+  name?: string;
+  latitude?: number | null;
+  longitude?: number | null;
+}
+
+/** Kinds of places the admin can ask suggestions for → Geoapify categories. */
+export const SUGGESTION_GROUPS = {
+  sights: 'tourism.sights,tourism.attraction,heritage,entertainment.museum,entertainment.culture',
+  temples: 'religion.place_of_worship',
+  nature: 'natural,national_park,leisure.park,beach',
+  food: 'catering.restaurant,catering.cafe',
+  shopping: 'commercial.marketplace,commercial.shopping_mall,commercial.gift_and_souvenir',
+  activities: 'activity,entertainment.zoo,entertainment.theme_park,entertainment.water_park,sport.stadium',
+} as const;
+export type SuggestionGroup = keyof typeof SUGGESTION_GROUPS;
+
+const SUGGESTION_LIMIT = 60;
+const SUGGESTION_RADIUS_M: Record<string, number> = {
+  CITY: 15_000,
+  ISLAND: 30_000,
+  TOURIST_REGION: 40_000,
+  STATE: 50_000,
+  COUNTRY: 50_000,
+};
+
+export interface NearbySuggestion {
+  placeId: string;
+  name: string;
+  address: string;
+  latitude: number;
+  longitude: number;
+  category: string | null;
+  distanceM: number | null;
+  /** Has a Wikipedia or Wikidata link, so it is probably a known sight. */
+  wellKnown: boolean;
+}
+
+export interface LookupCandidate {
+  placeId: string;
+  name: string;
+  address: string;
+  latitude: number;
+  longitude: number;
+  category: string | null;
+  resultType: string | null;
+}
+
+interface CacheEntry {
+  value: any;
+  expiresAt: number;
+}
+
+@Injectable()
+export class PlaceLookupService {
+  private readonly logger = new Logger(PlaceLookupService.name);
+  private readonly cache = new Map<string, CacheEntry>();
+
+  constructor(private readonly config: ConfigService) {}
+
+  private get apiKey(): string {
+    return String(this.config.get<string>('placeLookup.geoapifyApiKey') || '').trim();
+  }
+
+  isConfigured() {
+    return !!this.apiKey;
+  }
+
+  // ==================== SEARCH ====================
+
+  async search(query: string, destination?: LookupDestination | null): Promise<LookupCandidate[]> {
+    const q = String(query || '').trim();
+    if (q.length < 2) throw new BadRequestException('Type at least 2 letters of the place name');
+    const params = new URLSearchParams({ text: q, limit: '8', format: 'json', lang: 'en' });
+    const lat = destination?.latitude;
+    const lon = destination?.longitude;
+    if (typeof lat === 'number' && typeof lon === 'number') {
+      params.set('filter', `circle:${lon},${lat},${SEARCH_RADIUS_M}`);
+      params.set('bias', `proximity:${lon},${lat}`);
+    }
+    const cacheKey = `s:${params.toString()}`;
+    const cached = this.fromCache(cacheKey);
+    if (cached) return cached;
+
+    const data = await this.geoapify(`/v1/geocode/search?${params}`);
+    const results: LookupCandidate[] = (data?.results || [])
+      .filter((r: any) => typeof r.lat === 'number' && typeof r.lon === 'number' && r.place_id)
+      .map((r: any) => ({
+        placeId: String(r.place_id),
+        name: String(r.name || r.address_line1 || r.formatted || '').trim(),
+        address: String(r.formatted || [r.address_line1, r.address_line2].filter(Boolean).join(', ')).trim(),
+        latitude: r.lat,
+        longitude: r.lon,
+        category: r.category || null,
+        resultType: r.result_type || null,
+      }));
+    this.toCache(cacheKey, results);
+    return results;
+  }
+
+  // ==================== NEARBY (suggested places for a destination) ====================
+
+  /**
+   * Places of one kind around a destination (Geoapify Places API). 60 results cost
+   * 4 credits. Places with a Wikipedia or Wikidata link come first: they are usually
+   * the well-known ones.
+   */
+  async nearby(
+    destination: LookupDestination & { type?: string },
+    group: SuggestionGroup = 'sights',
+  ): Promise<NearbySuggestion[]> {
+    const lat = destination?.latitude;
+    const lon = destination?.longitude;
+    if (typeof lat !== 'number' || typeof lon !== 'number') {
+      throw new BadRequestException('The destination has no map position (latitude and longitude), so places cannot be suggested');
+    }
+    const categories = SUGGESTION_GROUPS[group];
+    if (!categories) throw new BadRequestException(`Unknown place group "${group}"`);
+    const radius = SUGGESTION_RADIUS_M[destination.type || ''] || SUGGESTION_RADIUS_M.CITY;
+    const params = new URLSearchParams({
+      categories,
+      filter: `circle:${lon},${lat},${radius}`,
+      bias: `proximity:${lon},${lat}`,
+      limit: String(SUGGESTION_LIMIT),
+      lang: 'en',
+    });
+    const cacheKey = `n:${params.toString()}`;
+    const cached = this.fromCache(cacheKey);
+    if (cached) return cached;
+
+    const data = await this.geoapify(`/v2/places?${params}`);
+    const seen = new Set<string>();
+    const out: NearbySuggestion[] = [];
+    for (const f of data?.features || []) {
+      const p = f?.properties || {};
+      const raw = p.datasource?.raw || {};
+      const name = String(p.name || p.name_international?.en || raw['name:en'] || '').trim();
+      const latitude = typeof p.lat === 'number' ? p.lat : f?.geometry?.coordinates?.[1];
+      const longitude = typeof p.lon === 'number' ? p.lon : f?.geometry?.coordinates?.[0];
+      if (!name || !p.place_id || typeof latitude !== 'number' || typeof longitude !== 'number') continue;
+      const key = name.toLowerCase();
+      if (seen.has(key)) continue;
+      seen.add(key);
+      out.push({
+        placeId: String(p.place_id),
+        name,
+        address: String(p.address_line2 || p.formatted || '').trim(),
+        latitude,
+        longitude,
+        category: mapCategory(p.categories) || null,
+        distanceM: typeof p.distance === 'number' ? Math.round(p.distance) : null,
+        wellKnown: !!(p.wiki_and_media?.wikipedia || p.wiki_and_media?.wikidata || raw.wikipedia || raw.wikidata),
+      });
+    }
+    out.sort((a, b) => Number(b.wellKnown) - Number(a.wellKnown) || (a.distanceM ?? 0) - (b.distanceM ?? 0));
+    this.toCache(cacheKey, out);
+    return out;
+  }
+
+  // ==================== DETAILS ====================
+
+  async details(placeId: string) {
+    const id = String(placeId || '').trim();
+    if (!id || id.length > 300) throw new BadRequestException('placeId is required');
+    const cacheKey = `d:${id}`;
+    const cached = this.fromCache(cacheKey);
+    if (cached) return cached;
+
+    const data = await this.geoapify(
+      `/v2/place-details?${new URLSearchParams({ id, features: 'details', lang: 'en' })}`,
+    );
+    const feature =
+      (data?.features || []).find((f: any) => f?.properties?.feature_type === 'details') || data?.features?.[0];
+    const p = feature?.properties;
+    if (!p) throw new NotFoundException('No details found for this place');
+    const raw = p.datasource?.raw || {};
+    const notes: string[] = [];
+
+    const latitude = typeof p.lat === 'number' ? p.lat : feature?.geometry?.coordinates?.[1];
+    const longitude = typeof p.lon === 'number' ? p.lon : feature?.geometry?.coordinates?.[0];
+    const name = String(p.name || p.name_international?.en || raw['name:en'] || raw.name || '').trim();
+
+    const fields: Record<string, any> = {
+      name: name || undefined,
+      address: String(p.formatted || [p.address_line1, p.address_line2].filter(Boolean).join(', ')).trim() || undefined,
+      latitude: typeof latitude === 'number' ? latitude : undefined,
+      longitude: typeof longitude === 'number' ? longitude : undefined,
+      category: mapCategory(p.categories),
+    };
+
+    // Contact: the editor only accepts international phone numbers and https links.
+    const phone = firstValue(p.contact?.phone || raw.phone || raw['contact:phone']);
+    if (phone) {
+      if (/^\+/.test(phone)) fields.phone = phone;
+      else notes.push(`Phone "${phone}" has no country code, so it was left out.`);
+    }
+    const email = firstValue(p.contact?.email || raw.email || raw['contact:email']);
+    if (email && /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) fields.email = email;
+    const website = firstValue(p.website || raw.website || raw['contact:website']);
+    if (website) {
+      if (/^https:\/\//i.test(website)) fields.website = website;
+      else if (/^http:\/\//i.test(website)) {
+        fields.website = website.replace(/^http:/i, 'https:');
+        notes.push('The website was listed as http://. It was changed to https://; open it once to check it works.');
+      }
+    }
+
+    const hoursRaw = String(p.opening_hours || raw.opening_hours || '').trim();
+    if (hoursRaw) {
+      const weekly = parseOsmOpeningHours(hoursRaw);
+      if (weekly) fields.openingHours = { weekly };
+      else {
+        fields.openingHours = { note: `Hours from OpenStreetMap: ${hoursRaw}`.slice(0, 500) };
+        notes.push('The opening hours were too complex to read, so they were added as a note. Fill in the days by hand.');
+      }
+    }
+
+    const facilities = mapFacilities(p.facilities, raw);
+    if (facilities.length) fields.facilities = facilities;
+
+    // Wikipedia / Wikimedia Commons: description and a photo.
+    let wikipedia: { title: string; url: string } | null = null;
+    try {
+      const wiki = await this.wikipedia(p.wiki_and_media?.wikipedia || raw.wikipedia, name, latitude, longitude);
+      if (wiki) {
+        wikipedia = { title: wiki.title, url: wiki.url };
+        if (wiki.shortDescription) fields.shortDescription = wiki.shortDescription;
+        if (wiki.description) fields.description = wiki.description;
+        if (wiki.photo) fields.media = [wiki.photo];
+        else if (wiki.photoNote) notes.push(wiki.photoNote);
+        if (wiki.description) {
+          notes.push('The description is from Wikipedia (CC BY-SA). Rewrite it in your own words, or keep the Wikipedia credit.');
+        }
+      } else {
+        notes.push('No Wikipedia article was found, so there is no description or photo.');
+      }
+    } catch (err) {
+      this.logger.warn(`Wikipedia lookup failed: ${(err as Error).message}`);
+      notes.push('Wikipedia could not be reached, so there is no description or photo.');
+    }
+
+    Object.keys(fields).forEach((k) => fields[k] === undefined && delete fields[k]);
+    const result = {
+      source: {
+        provider: 'geoapify',
+        providerPlaceId: String(p.place_id || id),
+        osmId: raw.osm_id ? `${raw.osm_type || ''}${raw.osm_id}` : null,
+        attribution: PLACE_LOOKUP_ATTRIBUTION,
+      },
+      fields,
+      wikipedia,
+      notes,
+    };
+    this.toCache(cacheKey, result);
+    return result;
+  }
+
+  // ==================== WIKIPEDIA ====================
+
+  private async wikipedia(tag: string | undefined, name: string, lat?: number, lon?: number) {
+    let title: string | null = null;
+    const m = /^en:(.+)$/.exec(String(tag || '').trim());
+    if (m) title = m[1].trim();
+    if (!title && typeof lat === 'number' && typeof lon === 'number' && name) {
+      const geo = await this.wikiQuery({
+        list: 'geosearch',
+        gscoord: `${lat}|${lon}`,
+        gsradius: '1000',
+        gslimit: '15',
+      });
+      title = bestTitle(name, (geo?.query?.geosearch || []).map((g: any) => String(g.title)));
+    }
+    if (!title) return null;
+
+    const pageRes = await this.wikiQuery({
+      titles: title,
+      redirects: '1',
+      prop: 'extracts|pageimages|description|info',
+      exintro: '1',
+      explaintext: '1',
+      exsentences: '5',
+      piprop: 'name',
+      inprop: 'url',
+    });
+    const page = pageRes?.query?.pages?.[0];
+    if (!page || page.missing) return null;
+
+    const extract = String(page.extract || '').replace(/\s+\n/g, '\n').trim();
+    const description = extract ? extract.slice(0, 2000) : '';
+    const desc = String(page.description || '').trim();
+    const shortDescription = desc && desc.length <= 200 ? desc[0].toUpperCase() + desc.slice(1) : '';
+
+    let photo: { url: string; caption: string; credit: string } | null = null;
+    let photoNote = '';
+    if (page.pageimage) {
+      const img = await this.wikiQuery({
+        titles: `File:${page.pageimage}`,
+        prop: 'imageinfo',
+        iiprop: 'url|size|extmetadata',
+        iiurlwidth: '1600',
+      });
+      const info = img?.query?.pages?.[0]?.imageinfo?.[0];
+      const meta = info?.extmetadata || {};
+      const licence = stripHtml(meta.LicenseShortName?.value);
+      const artist = stripHtml(meta.Artist?.value) || 'Unknown author';
+      const width = Number(info?.thumbwidth || info?.width || 0);
+      const url = String(info?.thumburl || info?.url || '');
+      if (!url.startsWith('https://')) {
+        photoNote = 'The Wikipedia photo has no usable link.';
+      } else if (!OPEN_LICENCE.test(licence)) {
+        photoNote = `The Wikipedia photo was skipped because its licence (${licence || 'unknown'}) may not allow reuse.`;
+      } else if (width && width < MIN_PHOTO_WIDTH) {
+        photoNote = `The Wikipedia photo was skipped because it is only ${width}px wide.`;
+      } else {
+        photo = {
+          url,
+          caption: stripHtml(meta.ObjectName?.value).slice(0, 300) || page.title,
+          credit: `${artist}, ${licence}, via Wikimedia Commons`.slice(0, 300),
+        };
+      }
+    } else {
+      photoNote = 'The Wikipedia article has no main photo.';
+    }
+
+    return {
+      title: String(page.title),
+      url: String(page.fullurl || `https://en.wikipedia.org/wiki/${encodeURIComponent(page.title)}`),
+      shortDescription,
+      description,
+      photo,
+      photoNote,
+    };
+  }
+
+  private async wikiQuery(params: Record<string, string>) {
+    const qs = new URLSearchParams({ action: 'query', format: 'json', formatversion: '2', ...params });
+    const res = await fetch(`${WIKI_API}?${qs}`, {
+      headers: { 'User-Agent': USER_AGENT, Accept: 'application/json' },
+      signal: AbortSignal.timeout(8000),
+    });
+    if (!res.ok) throw new Error(`Wikipedia HTTP ${res.status}`);
+    return res.json() as Promise<any>;
+  }
+
+  // ==================== GEOAPIFY ====================
+
+  private async geoapify(pathAndQuery: string) {
+    const key = this.apiKey;
+    if (!key) {
+      throw new ServiceUnavailableException(
+        'Fetch details is not set up yet. Add a Geoapify key as GEOAPIFY_API_KEY in the server settings.',
+      );
+    }
+    const sep = pathAndQuery.includes('?') ? '&' : '?';
+    let res: Response;
+    try {
+      res = await fetch(`${GEOAPIFY}${pathAndQuery}${sep}apiKey=${encodeURIComponent(key)}`, {
+        headers: { Accept: 'application/json' },
+        signal: AbortSignal.timeout(8000),
+      });
+    } catch (err) {
+      this.logger.error(`Geoapify request failed: ${(err as Error).message}`);
+      throw new ServiceUnavailableException('Geoapify could not be reached. Try again in a minute.');
+    }
+    if (res.status === 401 || res.status === 403) {
+      throw new ServiceUnavailableException('Geoapify refused the key. Check GEOAPIFY_API_KEY in the server settings.');
+    }
+    if (res.status === 429) {
+      throw new ServiceUnavailableException("Today's free Geoapify limit is used up. Try again tomorrow.");
+    }
+    if (res.status === 404) throw new NotFoundException('Geoapify has no details for this place');
+    if (!res.ok) {
+      this.logger.error(`Geoapify HTTP ${res.status}`);
+      throw new ServiceUnavailableException('Geoapify had an error. Try again in a minute.');
+    }
+    return res.json() as Promise<any>;
+  }
+
+  // ==================== CACHE ====================
+
+  private fromCache(key: string) {
+    const hit = this.cache.get(key);
+    if (hit && hit.expiresAt > Date.now()) return hit.value;
+    if (hit) this.cache.delete(key);
+    return null;
+  }
+
+  private toCache(key: string, value: any) {
+    if (this.cache.size >= CACHE_MAX) {
+      const oldest = this.cache.keys().next().value;
+      if (oldest !== undefined) this.cache.delete(oldest);
+    }
+    this.cache.set(key, { value, expiresAt: Date.now() + CACHE_MS });
+  }
+
+  /** For tests. */
+  clearCache() {
+    this.cache.clear();
+  }
+}
+
+// ==================== HELPERS ====================
+
+export function mapCategory(categories: unknown): PlaceCategory | undefined {
+  const list = Array.isArray(categories) ? categories.map(String) : [];
+  for (const [prefix, cat] of CATEGORY_MAP) {
+    if (list.some((c) => c === prefix || c.startsWith(`${prefix}.`))) return cat;
+  }
+  return undefined;
+}
+
+function mapFacilities(fac: any, raw: Record<string, any>): PlaceFacility[] {
+  const out = new Set<PlaceFacility>();
+  const yes = (v: any) => v === true || v === 'yes' || v === 'designated';
+  if (yes(fac?.wheelchair) || yes(raw.wheelchair)) out.add(PlaceFacility.WHEELCHAIR_ACCESS);
+  if (yes(fac?.toilets) || yes(raw.toilets)) out.add(PlaceFacility.RESTROOM);
+  if (yes(fac?.internet_access) || ['wlan', 'yes'].includes(String(raw.internet_access || ''))) {
+    out.add(PlaceFacility.WIFI);
+  }
+  if (yes(fac?.dogs) || yes(raw.dog)) out.add(PlaceFacility.PET_FRIENDLY);
+  if (yes(raw.drinking_water)) out.add(PlaceFacility.DRINKING_WATER);
+  return [...out];
+}
+
+function firstValue(v: unknown): string {
+  return String(v || '')
+    .split(';')[0]
+    .trim();
+}
+
+export function stripHtml(v: unknown): string {
+  return String(v || '')
+    .replace(/<[^>]*>/g, '')
+    .replace(/&amp;/g, '&')
+    .replace(/&quot;/g, '"')
+    .replace(/&#0?39;/g, "'")
+    .replace(/&lt;/g, '<')
+    .replace(/&gt;/g, '>')
+    .replace(/&nbsp;/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+const words = (s: string) =>
+  s
+    .toLowerCase()
+    .normalize('NFKD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .replace(/\([^)]*\)/g, ' ')
+    .split(/[^a-z0-9]+/)
+    .filter((w) => w.length > 1 && !['the', 'of', 'and'].includes(w));
+
+/** Picks the nearby Wikipedia title that shares most words with the place name, or null. */
+export function bestTitle(name: string, titles: string[]): string | null {
+  const target = new Set(words(name));
+  if (!target.size) return null;
+  let best: string | null = null;
+  let bestScore = 0;
+  for (const t of titles) {
+    const tw = new Set(words(t.split(',')[0]));
+    if (!tw.size) continue;
+    const shared = [...target].filter((w) => tw.has(w)).length;
+    const score = shared / Math.max(target.size, tw.size);
+    if (score > bestScore) {
+      bestScore = score;
+      best = t;
+    }
+  }
+  return bestScore >= 0.5 ? best : null;
+}

@@ -126,6 +126,22 @@ at least 600x400 px. The type and size are read from the file's bytes, not its n
 - `contactInfo.phone` must be in international format: `+`, country code, 8-15 digits in total.
 - `contactInfo.website`, `website` and `bookingUrl` must be full `https://` links.
 
+## Fetch details (place editor)
+
+In the place editor's Basic tab, type a name and press **Fetch details**. The server searches
+[Geoapify](https://www.geoapify.com/) (OpenStreetMap data) within 50 km of the chosen destination, you pick
+the right place, and it suggests: category, address, map pin, opening hours, phone, website and facilities,
+plus a short and long description and a photo (with its credit and licence) from Wikipedia / Wikimedia Commons.
+You tick which fields to fill in; fields you already filled are not ticked. Nothing is saved until you press Save.
+The place records `provider: "geoapify"` and `providerPlaceId`.
+
+- Set `GEOAPIFY_API_KEY` in the server environment (free plan: 3,000 credits a day; each search and each
+  details lookup costs 1 credit; answers are cached for an hour). The key never reaches the browser.
+- Endpoints (Admin, Editor): `GET /admin/place-lookup/search?q=&destinationId=` and
+  `GET /admin/place-lookup/details?placeId=`.
+- Credit is required: Geoapify and "© OpenStreetMap contributors" for place data, the photo's credit line,
+  and Wikipedia (CC BY-SA) if you keep its text. Ticket prices, tips and rules are not fetched.
+
 ## Data quality, verification and bulk export
 
 **Completeness score.** Admin place responses include `completeness: { score, total, missing }`, counted over nine

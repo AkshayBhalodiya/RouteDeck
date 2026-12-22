@@ -5,6 +5,7 @@ import { getConnectionToken } from '@nestjs/mongoose';
 import { Connection } from 'mongoose';
 import request = require('supertest');
 import { AppModule } from '../src/app.module';
+import { PlaceLookupService } from '../src/integrations/place-lookup/place-lookup.service';
 import {
   DestinationType,
   ExpenseCategory,

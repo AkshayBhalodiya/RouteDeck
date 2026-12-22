@@ -7,6 +7,7 @@ import {
   ForbiddenException,
   Get,
   NotFoundException,
+  HttpCode,
   Param,
   Patch,
   Post,
@@ -111,6 +112,12 @@ import {
   UserPreferenceDocument,
 } from '../../database/schemas/user-preference.schema';
 import { User, UserDocument } from '../../database/schemas/user.schema';
+import {
+  PlaceLookupService,
+  SUGGESTION_GROUPS,
+  SuggestionGroup,
+} from '../../integrations/place-lookup/place-lookup.service';
+import { QUICK_ADD_MAX, QuickAddPlacesService } from './quick-add-places.service';
 import { DestinationsService } from '../destinations/destinations.service';
 import {
   CreateDestinationDto,
@@ -430,6 +437,41 @@ export class AdminCreateNotificationDto {
   type?: NotificationType = NotificationType.TRIP_REMINDER;
 }
 
+export class PlaceLookupSearchQueryDto {
+  @ApiProperty({ example: 'City Palace' })
+  @IsString()
+  @Length(2, 200)
+  q: string;
+
+  @ApiPropertyOptional({ description: 'Search near this destination' })
+  @IsOptional()
+  @IsString()
+  destinationId?: string;
+}
+
+export class PlaceSuggestionsQueryDto {
+  @ApiPropertyOptional({ enum: Object.keys(SUGGESTION_GROUPS), default: 'sights' })
+  @IsOptional()
+  @IsIn(Object.keys(SUGGESTION_GROUPS))
+  group?: SuggestionGroup = 'sights';
+}
+
+export class QuickAddPlacesDto {
+  @ApiProperty({ type: [String], description: `placeId values from the suggestions, at most ${QUICK_ADD_MAX}` })
+  @IsArray()
+  @ArrayNotEmpty()
+  @ArrayMaxSize(QUICK_ADD_MAX)
+  @IsString({ each: true })
+  placeIds: string[];
+}
+
+export class PlaceLookupDetailsQueryDto {
+  @ApiProperty({ description: 'placeId from the search results' })
+  @IsString()
+  @Length(1, 300)
+  placeId: string;
+}
+
 @ApiTags('Admin')
 @ApiBearerAuth('access-token')
 @Roles(UserRole.ADMIN)
@@ -462,6 +504,8 @@ export class AdminController {
     private readonly importService: AdminImportService,
     private readonly auditService: AuditService,
     private readonly exportService: AdminExportService,
+    private readonly placeLookup: PlaceLookupService,
+    private readonly quickAdd: QuickAddPlacesService,
   ) {}
 
   private async logAdminAction(
@@ -764,6 +808,68 @@ export class AdminController {
     const quality = qualityFilter(missing || [], !!unverified);
     if (quality) and.push(quality);
     return { rest: rest as ListPlacesQueryDto, extra: and.length ? { $and: and } : null };
+  }
+
+  // ==================== FETCH DETAILS (Geoapify + Wikipedia) ====================
+  @Get('place-lookup/search')
+  @Roles(UserRole.ADMIN, UserRole.EDITOR)
+  @ResponseMessage('Place lookup results')
+  @ApiOperation({
+    summary:
+      'Fetch details, step 1: find places by name near the destination (Geoapify, 1 credit). Nothing is saved (Admin, Editor)',
+  })
+  async placeLookupSearch(@Query() query: PlaceLookupSearchQueryDto) {
+    const destination = query.destinationId
+      ? await this.destinationModel.findById(query.destinationId).select('name latitude longitude').lean().exec()
+      : null;
+    if (query.destinationId && !destination) throw new NotFoundException('Destination not found');
+    return { results: await this.placeLookup.search(query.q, destination) };
+  }
+
+  @Get('place-lookup/details')
+  @Roles(UserRole.ADMIN, UserRole.EDITOR)
+  @ResponseMessage('Place details fetched')
+  @ApiOperation({
+    summary:
+      'Fetch details, step 2: suggested place fields from Geoapify (1 credit) and Wikipedia for the editor to check. Nothing is saved (Admin, Editor)',
+  })
+  placeLookupDetails(@Query() query: PlaceLookupDetailsQueryDto) {
+    return this.placeLookup.details(query.placeId);
+  }
+
+  // ==================== ADD PLACES TO A DESTINATION (pick from suggestions) ====================
+  @Get('destinations/:id/place-suggestions')
+  @Roles(UserRole.ADMIN, UserRole.EDITOR)
+  @ResponseMessage('Place suggestions')
+  @ApiOperation({
+    summary:
+      'Places around a destination to pick from (Geoapify, about 4 credits). Each says whether it is already added. Nothing is saved (Admin, Editor)',
+  })
+  placeSuggestions(@Param('id') id: string, @Query() query: PlaceSuggestionsQueryDto) {
+    return this.quickAdd.suggestions(id, query.group || 'sights');
+  }
+
+  @Post('destinations/:id/places/quick-add')
+  @Roles(UserRole.ADMIN, UserRole.EDITOR)
+  @HttpCode(200)
+  @ResponseMessage('Places added')
+  @ApiOperation({
+    summary: `Add picked suggestions as DRAFT places, filled from Geoapify and Wikipedia (no photos). Up to ${QUICK_ADD_MAX} per call; places already in the destination are skipped (Admin, Editor)`,
+  })
+  async quickAddPlaces(
+    @CurrentUser() user: AuthenticatedUser,
+    @Param('id') id: string,
+    @Body() dto: QuickAddPlacesDto,
+  ) {
+    const out = await this.quickAdd.add(id, dto.placeIds, user.id);
+    for (const r of out.results) {
+      if (r.status === 'added') {
+        await this.logAdminAction(user.id, 'PLACE_CREATED', 'PLACE', r.id, { via: 'quick-add', providerPlaceId: r.placeId }, {
+          targetLabel: r.name,
+        });
+      }
+    }
+    return out;
   }
 
   @Get('places/quality')
