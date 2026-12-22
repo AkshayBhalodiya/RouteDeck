@@ -227,6 +227,7 @@
               <button id="places-delete-all-btn" class="btn btn-danger" data-admin-only>Delete all…</button>
               <button class="btn btn-secondary" data-open-import="places" data-admin-only>Import CSV / Excel</button>
               <button id="places-export-btn" class="btn btn-secondary" data-admin-only>Export…</button>
+              <button id="qa-open-btn" class="btn btn-secondary">Quick add places</button>
               <button id="add-place-btn" class="btn btn-primary">+ Add Place</button>
             </div>
           </div>
@@ -713,10 +714,21 @@
     </div>
   </div>
 
+  <div id="quick-add-modal" class="modal-backdrop hidden">
+    <div class="modal qa-modal" role="dialog" aria-modal="true" aria-labelledby="qa-title">
+      <div class="modal-header">
+        <h3 id="qa-title">Add places</h3>
+        <button id="qa-close" class="btn btn-secondary btn-sm">Close</button>
+      </div>
+      <div id="qa-body"></div>
+    </div>
+  </div>
+
   <div id="toast" class="toast hidden"></div>
   <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" integrity="sha256-p4NxAoJBhIIN+hmNHrzRCf9tD/miZyoHS5obTRR9BMY=" crossorigin="" />
   <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js" integrity="sha256-20nQCchB9co0qIjJZRGuk2/Z9VM+kNiyxNV1lvTlZBo=" crossorigin="" defer></script>
   <script src="/admin/admin.js"></script>
   <script src="/admin/place-editor.js"></script>
+  <script src="/admin/quick-add.js"></script>
 </body>
 </html>

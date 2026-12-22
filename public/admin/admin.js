@@ -196,6 +196,7 @@ function renderDestinations() {
         <td>${d.featured ? '<span class="badge badge-info">Featured</span>' : '-'}</td>
         <td><span class="badge ${d.status === 'ACTIVE' ? 'badge-success' : 'badge-warning'}">${escapeHtml(d.status)}</span></td>
         <td class="actions-cell">
+          <button class="btn btn-primary btn-sm" data-add-places="${escapeHtml(d.id)}">Add places</button>
           <button class="btn btn-secondary btn-sm" data-edit-dest="${escapeHtml(d.id)}">Edit</button>
           <button class="btn btn-danger btn-sm" data-del-dest="${escapeHtml(d.id)}">Delete</button>
         </td>
@@ -1036,8 +1037,13 @@ $('destination-form').addEventListener('submit', async (e) => {
       await api(`/admin/destinations/${id}`, { method: 'PUT', body: JSON.stringify(payload) });
       showToast('Destination updated');
     } else {
-      await api('/admin/destinations', { method: 'POST', body: JSON.stringify(payload) });
+      const created = await api('/admin/destinations', { method: 'POST', body: JSON.stringify(payload) });
       showToast('Destination created');
+      // Straight on to picking its places.
+      $('destination-modal').classList.add('hidden');
+      await loadDestinations();
+      if (created?.data?.id) openQuickAdd(created.data.id);
+      return;
     }
     $('destination-modal').classList.add('hidden');
     loadDestinations();
@@ -1387,6 +1393,7 @@ document.addEventListener('submit', async (e) => {
 document.addEventListener('click', async (e) => {
   const ds = e.target.dataset;
   try {
+    if (ds.addPlaces) openQuickAdd(ds.addPlaces);
     if (ds.editDest) {
       const dest = destinationsCache.find((d) => d.id === ds.editDest);
       if (dest) openDestinationModal(dest);
