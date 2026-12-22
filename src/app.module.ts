@@ -14,6 +14,7 @@ import { IntegrationsModule } from './integrations/integrations.module';
 import { ActivitiesModule } from './modules/activities/activities.module';
 import { AdminModule } from './modules/admin/admin.module';
 import { AiPlannerModule } from './modules/ai-planner/ai-planner.module';
+import { PlannerModule } from './modules/planner/planner.module';
 import { AuthModule } from './modules/auth/auth.module';
 import { BudgetModule } from './modules/budget/budget.module';
 import { CurrencyModule } from './modules/currency/currency.module';
@@ -77,6 +78,7 @@ import { WeatherModule } from './modules/weather/weather.module';
     TripNotesModule,
     BudgetModule,
     AiPlannerModule,
+    PlannerModule,
     MapsModule,
     WeatherModule,
     CurrencyModule,

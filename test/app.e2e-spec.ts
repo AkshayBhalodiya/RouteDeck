@@ -1437,6 +1437,164 @@ describe('RouteDeck Backend End-to-End Tests (MongoDB)', () => {
     });
   });
 
+  describe('12. Rule-based trip planner (no AI)', () => {
+    const plannerDestId = `e2e-planner-dest-${runId}`;
+    let plannedTripId = '';
+    const weekly = (open: string, close: string, closedOn: string[] = []) => ({
+      timezone: 'Asia/Kolkata',
+      weekly: ['MON', 'TUE', 'WED', 'THU', 'FRI', 'SAT', 'SUN'].map((day) =>
+        closedOn.includes(day) ? { day, closed: true } : { day, periods: [{ open, close }] },
+      ),
+    });
+    const plannerPlace = (slug: string, over: Record<string, any>) => {
+      const lat = 24.58 + Math.random() * 0.02;
+      const lng = 73.68 + Math.random() * 0.02;
+      return {
+        _id: `e2e-planner-${slug}-${runId}`,
+        destinationId: plannerDestId,
+        name: `Planner ${slug}`,
+        slug: `e2e-baga-${runId}-planner-${slug}`,
+        category: PlaceCategory.TOURIST_ATTRACTION,
+        description: '',
+        latitude: lat,
+        longitude: lng,
+        location: { type: 'Point', coordinates: [lng, lat] },
+        status: 'ACTIVE',
+        publishState: 'PUBLISHED',
+        images: [],
+        ...over,
+      };
+    };
+
+    beforeAll(async () => {
+      await connection.collection('destinations').insertOne({
+        _id: plannerDestId as any,
+        name: 'Planner Town',
+        slug: `e2e-goa-${runId}-planner`,
+        type: DestinationType.CITY,
+        countryCode: 'IN',
+        latitude: 24.58,
+        longitude: 73.68,
+        timezone: 'Asia/Kolkata',
+        localCurrency: 'INR',
+        status: 'ACTIVE',
+      });
+      await connection.collection('places').insertMany([
+        plannerPlace('fort', {
+          category: PlaceCategory.HISTORICAL_PLACE,
+          tags: ['HISTORY', 'LANDMARK'],
+          openingHours: weekly('09:30', '17:30', ['MON']),
+          visitDuration: { minMinutes: 60, maxMinutes: 120 },
+          entryFee: { isFree: false, prices: [{ label: 'Adult', amount: 300, currency: 'INR' }, { label: 'Child', amount: 100, currency: 'INR' }] },
+        }),
+        plannerPlace('museum', { category: PlaceCategory.MUSEUM, tags: ['HISTORY'], openingHours: weekly('10:00', '17:00') }),
+        plannerPlace('ghat', { tags: ['SUNSET', 'PHOTOGRAPHY'], entryFee: { isFree: true } }),
+        plannerPlace('market', { category: PlaceCategory.SHOPPING, tags: ['SHOPPING'] }),
+        plannerPlace('cafe', { category: PlaceCategory.CAFE, latitude: 24.59, longitude: 73.69, location: { type: 'Point', coordinates: [73.69, 24.59] } }),
+        plannerPlace('draft', { tags: ['HISTORY'], publishState: 'DRAFT' }),
+      ] as any[]);
+    });
+
+    afterAll(async () => {
+      await connection.collection('destinations').deleteMany({ _id: plannerDestId as any });
+      if (plannedTripId) {
+        await Promise.all([
+          connection.collection('trips').deleteMany({ _id: plannedTripId as any }),
+          connection.collection('trip_members').deleteMany({ tripId: plannedTripId }),
+          connection.collection('itinerary_days').deleteMany({ tripId: plannedTripId }),
+          connection.collection('itinerary_items').deleteMany({ tripId: plannedTripId }),
+        ]);
+      }
+    });
+
+    it('POST /planner/trips -> creates a trip with a timed itinerary from preferences', async () => {
+      const res = await request(app.getHttpServer())
+        .post('/api/v1/planner/trips')
+        .set('Authorization', `Bearer ${userToken}`)
+        .send({
+          destinationId: plannerDestId,
+          startDate: '2027-01-11', // Monday: the fort is closed
+          endDate: '2027-01-12',
+          interests: ['HISTORY'],
+          pace: 'BALANCED',
+          adults: 2,
+          children: 1,
+        })
+        .expect(201);
+      const { trip, itinerary, plan } = res.body.data;
+      plannedTripId = trip.id;
+      expect(trip.name).toBe('Planner Town trip');
+      expect(trip.travelersCount).toBe(3);
+      expect(itinerary.days).toHaveLength(2);
+      expect(itinerary.days.map((d: any) => d.date)).toEqual(['2027-01-11', '2027-01-12']);
+
+      const all = itinerary.days.flatMap((d: any) => d.items);
+      const placeIds = all.map((i: any) => i.placeId).filter(Boolean);
+      expect(new Set(placeIds).size).toBe(placeIds.length);
+      expect(placeIds).not.toContain(`e2e-planner-draft-${runId}`);
+      expect(all.every((i: any) => /^\d\d:\d\d$/.test(i.startTime) && /^\d\d:\d\d$/.test(i.endTime))).toBe(true);
+
+      const fortOnMonday = itinerary.days[0].items.find((i: any) => i.placeId === `e2e-planner-fort-${runId}`);
+      expect(fortOnMonday).toBeUndefined();
+      const fort = all.find((i: any) => i.placeId === `e2e-planner-fort-${runId}`);
+      expect(fort).toBeDefined();
+      expect(fort.estimatedCost).toEqual({ amount: 700, currency: 'INR' });
+      expect(fort.type).toBe(ItineraryItemType.PLACE);
+      // The plan respects opening hours, so the itinerary has no hour warnings.
+      expect(itinerary.warnings).toEqual([]);
+      expect(plan.placesAvailable).toBe(5);
+      expect(plan.placesScheduled).toBeGreaterThanOrEqual(3);
+
+      // The user can edit it like any other trip.
+      const edit = await request(app.getHttpServer())
+        .delete(`/api/v1/trips/${plannedTripId}/itinerary/items/${fort.id}`)
+        .set('Authorization', `Bearer ${userToken}`);
+      expect(edit.status).toBe(200);
+    });
+
+    it('POST /trips/:id/itinerary/auto-plan -> needs replace when the itinerary has stops', async () => {
+      const res = await request(app.getHttpServer())
+        .post(`/api/v1/trips/${plannedTripId}/itinerary/auto-plan`)
+        .set('Authorization', `Bearer ${userToken}`)
+        .send({ pace: 'RELAXED' })
+        .expect(409);
+      expect(res.body.code ?? res.body.error?.code).toBe('ITINERARY_NOT_EMPTY');
+    });
+
+    it('POST /trips/:id/itinerary/auto-plan with replace -> plans it again', async () => {
+      const res = await request(app.getHttpServer())
+        .post(`/api/v1/trips/${plannedTripId}/itinerary/auto-plan`)
+        .set('Authorization', `Bearer ${userToken}`)
+        .send({ pace: 'RELAXED', interests: ['SHOPPING'], replace: true })
+        .expect(201);
+      const { itinerary, plan } = res.body.data;
+      expect(plan.pace).toBe('RELAXED');
+      expect(itinerary.days).toHaveLength(2);
+      const first = itinerary.days[0].items.find((i: any) => i.placeId);
+      expect(first.placeId).toBe(`e2e-planner-market-${runId}`);
+      const days = await connection.collection('itinerary_days').countDocuments({ tripId: plannedTripId });
+      expect(days).toBe(2);
+    });
+
+    it('auto-plan -> 403 for someone not on the trip, 400 for unknown pace', async () => {
+      await request(app.getHttpServer())
+        .post(`/api/v1/trips/${plannedTripId}/itinerary/auto-plan`)
+        .set('Authorization', `Bearer ${friendToken}`)
+        .send({ replace: true })
+        .expect((r) => expect([403, 404]).toContain(r.status));
+      await request(app.getHttpServer())
+        .post('/api/v1/planner/trips')
+        .set('Authorization', `Bearer ${userToken}`)
+        .send({ destinationId: plannerDestId, startDate: '2027-01-11', endDate: '2027-01-12', pace: 'FAST' })
+        .expect(400);
+      await request(app.getHttpServer())
+        .post('/api/v1/planner/trips')
+        .set('Authorization', `Bearer ${userToken}`)
+        .send({ destinationId: plannerDestId, startDate: '2027-01-01', endDate: '2027-03-01' })
+        .expect(400);
+    });
+  });
+
   describe('5. AI Planner, Travel Integrations & Account Lifecycle', () => {
     it('AI Planner: generate (202), poll job, modify, and save', async () => {
       const genRes = await request(app.getHttpServer())
