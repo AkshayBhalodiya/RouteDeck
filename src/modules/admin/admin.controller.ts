@@ -120,6 +120,7 @@ import {
 } from '../../integrations/place-lookup/place-lookup.service';
 import { QUICK_ADD_MAX, QuickAddPlacesService } from './quick-add-places.service';
 import { DestinationsService } from '../destinations/destinations.service';
+import { DestinationDiscoveryService } from '../destinations/destination-discovery.service';
 import {
   CreateDestinationDto,
   ListDestinationsQueryDto,
@@ -507,6 +508,7 @@ export class AdminController {
     private readonly exportService: AdminExportService,
     private readonly placeLookup: PlaceLookupService,
     private readonly quickAdd: QuickAddPlacesService,
+    private readonly discovery: DestinationDiscoveryService,
   ) {}
 
   private async logAdminAction(
@@ -765,6 +767,17 @@ export class AdminController {
       'DESTINATION',
       id,
     );
+    return updated;
+  }
+
+  @Post('destinations/:id/review')
+  @Roles(UserRole.ADMIN, UserRole.EDITOR)
+  @HttpCode(200)
+  @ResponseMessage('Destination marked as reviewed')
+  @ApiOperation({ summary: 'Mark a destination that app search added by itself as checked (Admin, Editor)' })
+  async reviewDestination(@CurrentUser('id') adminId: string, @Param('id') id: string) {
+    const updated: any = await this.discovery.markReviewed(id, adminId);
+    await this.logAdminAction(adminId, 'DESTINATION_REVIEWED', 'DESTINATION', id, null, { targetLabel: updated.name });
     return updated;
   }
 

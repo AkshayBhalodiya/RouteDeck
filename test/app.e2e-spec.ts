@@ -1930,6 +1930,150 @@ describe('RouteDeck Backend End-to-End Tests (MongoDB)', () => {
     });
   });
 
+  describe('15. Destinations added by app search', () => {
+    const user = () => ({ Authorization: `Bearer ${userToken}` });
+    const admin = () => ({ Authorization: `Bearer ${adminToken}` });
+    const cityName = `Jaisalmer${runId}`;
+    const cityPlaceId = `e2e-gp-city-${runId}`;
+    const sightIds = Array.from({ length: 7 }, (_, i) => `e2e-gp-sight-${runId}-${i}`);
+    let fetchSpy: jest.SpyInstance;
+    let keySpy: jest.SpyInstance;
+    let newId = '';
+
+    const json = (body: any) =>
+      ({ ok: true, status: 200, json: async () => body }) as unknown as Response;
+
+    beforeAll(() => {
+      app.get(PlaceLookupService).clearCache();
+      keySpy = jest.spyOn(PlaceLookupService.prototype as any, 'apiKey', 'get').mockReturnValue('e2e-key');
+      fetchSpy = jest.spyOn(global, 'fetch').mockImplementation(async (input: any) => {
+        const url = new URL(String(input));
+        if (url.host === 'api.geoapify.com' && url.pathname === '/v1/geocode/search') {
+          return json({
+            results: [
+              { result_type: 'street', place_id: 'e2e-street', name: `${cityName} Road`, lat: 26.9, lon: 70.9, country_code: 'in' },
+              {
+                result_type: 'city', place_id: cityPlaceId, city: cityName, state: 'Rajasthan', country: 'India',
+                country_code: 'in', lat: 26.9157, lon: 70.9083, timezone: { name: 'Asia/Kolkata' },
+              },
+            ],
+          });
+        }
+        if (url.host === 'api.geoapify.com' && url.pathname === '/v2/places') {
+          return json({
+            features: sightIds.map((id, i) => ({
+              properties: {
+                place_id: id, name: `E2E Sight ${runId} ${i}`, lat: 26.91 + i / 1000, lon: 70.9, distance: i * 100,
+                categories: ['tourism.sights'], ...(i < 3 ? { wiki_and_media: { wikidata: `Q${i}` } } : {}),
+              },
+            })),
+          });
+        }
+        if (url.host === 'api.geoapify.com' && url.pathname === '/v2/place-details') {
+          const id = url.searchParams.get('id')!;
+          const i = sightIds.indexOf(id);
+          return json({
+            features: [{
+              properties: {
+                feature_type: 'details', place_id: id, name: `E2E Sight ${runId} ${i}`, lat: 26.91 + i / 1000, lon: 70.9,
+                categories: ['tourism.sights.fort'], formatted: `Sight ${i}, ${cityName}, Rajasthan, India`,
+              },
+            }],
+          });
+        }
+        if (url.host === 'en.wikipedia.org') {
+          if (url.searchParams.get('list') === 'geosearch') return json({ query: { geosearch: [] } });
+          if (url.searchParams.get('titles') === cityName) {
+            return json({ query: { pages: [{ title: cityName, extract: `${cityName} is a city in Rajasthan.`, description: 'city in India', fullurl: 'https://en.wikipedia.org/wiki/x' }] } });
+          }
+          return json({ query: { pages: [{ missing: true }] } });
+        }
+        throw new Error(`Unexpected fetch in e2e: ${url}`);
+      });
+    });
+
+    afterAll(async () => {
+      fetchSpy?.mockRestore();
+      keySpy?.mockRestore();
+      app.get(PlaceLookupService).clearCache();
+      if (newId) await connection.collection('places').deleteMany({ destinationId: newId });
+      await connection.collection('destinations').deleteMany({ providerPlaceId: cityPlaceId });
+    });
+
+    it('Lookup needs sign-in and only offers towns, regions and countries', async () => {
+      await request(app.getHttpServer()).get(`/api/v1/destinations/lookup?q=${cityName}`).expect(401);
+      const res = await request(app.getHttpServer()).get(`/api/v1/destinations/lookup?q=${cityName}`).set(user()).expect(200);
+      expect(res.body.data.results).toEqual([
+        expect.objectContaining({ placeId: cityPlaceId, name: cityName, region: 'Rajasthan, India', type: 'CITY', countryCode: 'IN', existingId: null }),
+      ]);
+      expect(res.body.data.attribution.length).toBeGreaterThan(0);
+    });
+
+    it('Picking a match adds the destination and its well-known places, live at once', async () => {
+      const res = await request(app.getHttpServer())
+        .post('/api/v1/destinations/discover')
+        .set(user())
+        .send({ q: cityName, placeId: cityPlaceId })
+        .expect(200);
+      const d = res.body.data;
+      expect(d.created).toBe(true);
+      expect(d.autoFill).toEqual({ added: 6, skipped: 0, failed: 0, remaining: 0, done: true });
+      newId = d.destination.id;
+      expect(d.destination).toMatchObject({
+        name: cityName, type: 'CITY', countryCode: 'IN', timezone: 'Asia/Kolkata', localCurrency: 'INR',
+        status: 'ACTIVE', autoAdded: true, addedByUserId: userId, reviewedAt: null,
+        description: `${cityName} is a city in Rajasthan.`,
+      });
+      // 3 well-known sights first, then other sights up to 6.
+      expect(d.destination.relatedPlaces.map((p: any) => p.name).sort()).toEqual(
+        [0, 1, 2, 3, 4, 5].map((i) => `E2E Sight ${runId} ${i}`),
+      );
+
+      const pub = await request(app.getHttpServer()).get(`/api/v1/places?destinationId=${newId}`).expect(200);
+      expect(pub.body.data.length).toBe(6);
+      expect(pub.body.data[0].category).toBe('HISTORICAL_PLACE');
+    });
+
+    it('Picking it again finds the same destination and adds nothing', async () => {
+      const again = await request(app.getHttpServer())
+        .post('/api/v1/destinations/discover')
+        .set(user())
+        .send({ q: cityName, placeId: cityPlaceId })
+        .expect(200);
+      expect(again.body.data.created).toBe(false);
+      expect(again.body.data.destination.id).toBe(newId);
+      expect(again.body.data.destination.relatedPlaces.length).toBe(6);
+      const look = await request(app.getHttpServer()).get(`/api/v1/destinations/lookup?q=${cityName}`).set(user()).expect(200);
+      expect(look.body.data.results[0].existingId).toBe(newId);
+
+      await request(app.getHttpServer())
+        .post('/api/v1/destinations/discover')
+        .set(user())
+        .send({ q: cityName, placeId: 'not-in-results' })
+        .expect(400);
+    });
+
+    it('Admin sees it as auto-added, can mark it reviewed, and can hide it', async () => {
+      const list = await request(app.getHttpServer()).get(`/api/v1/admin/destinations?q=${cityName}`).set(admin()).expect(200);
+      expect(list.body.data[0]).toMatchObject({ id: newId, autoAdded: true, reviewedAt: null });
+      expect(list.body.data[0].autoFill.added).toBe(6);
+
+      await request(app.getHttpServer()).post(`/api/v1/admin/destinations/${newId}/review`).set(user()).expect(403);
+      const reviewed = await request(app.getHttpServer()).post(`/api/v1/admin/destinations/${newId}/review`).set(admin()).expect(200);
+      expect(reviewed.body.data.reviewedAt).toBeTruthy();
+
+      // Hidden by admin: search no longer offers it and picking it is refused.
+      await request(app.getHttpServer()).put(`/api/v1/admin/destinations/${newId}`).set(admin()).send({ status: 'INACTIVE' }).expect(200);
+      const look = await request(app.getHttpServer()).get(`/api/v1/destinations/lookup?q=${cityName}`).set(user()).expect(200);
+      expect(look.body.data.results).toEqual([]);
+      await request(app.getHttpServer())
+        .post('/api/v1/destinations/discover')
+        .set(user())
+        .send({ q: cityName, placeId: cityPlaceId })
+        .expect(404);
+    });
+  });
+
   describe('5. AI Planner, Travel Integrations & Account Lifecycle', () => {
     it('AI Planner: generate (202), poll job, modify, and save', async () => {
       const genRes = await request(app.getHttpServer())

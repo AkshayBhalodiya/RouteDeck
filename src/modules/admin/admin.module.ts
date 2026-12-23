@@ -5,11 +5,10 @@ import { AdminImportService } from './admin-import.service';
 import { AdminController } from './admin.controller';
 import { AuditService } from './audit.service';
 import { AdminExportService } from './admin-export.service';
-import { QuickAddPlacesService } from './quick-add-places.service';
 
 @Module({
   imports: [DestinationsModule, PlacesModule],
   controllers: [AdminController],
-  providers: [AdminImportService, AuditService, AdminExportService, QuickAddPlacesService],
+  providers: [AdminImportService, AuditService, AdminExportService],
 })
 export class AdminModule {}

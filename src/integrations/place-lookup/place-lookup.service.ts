@@ -6,7 +6,7 @@ import {
   ServiceUnavailableException,
 } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
-import { PlaceCategory, PlaceFacility } from '../../common/enums';
+import { DestinationType, PlaceCategory, PlaceFacility } from '../../common/enums';
 import { parseOsmOpeningHours } from './osm-opening-hours';
 
 /**
@@ -104,6 +104,67 @@ export interface NearbySuggestion {
   wellKnown: boolean;
 }
 
+export interface DestinationCandidate {
+  placeId: string;
+  name: string;
+  /** "Rajasthan, India" */
+  region: string;
+  type: DestinationType;
+  countryCode: string;
+  latitude: number;
+  longitude: number;
+  timezone: string | null;
+}
+
+/** Geoapify result types that can be a destination → destination type. */
+const DESTINATION_RESULT_TYPES: Record<string, DestinationType> = {
+  city: DestinationType.CITY,
+  county: DestinationType.TOURIST_REGION,
+  state: DestinationType.STATE,
+  country: DestinationType.COUNTRY,
+};
+
+/** Keeps the geocoding results that can be a destination, one per name and region. */
+export function toDestinationCandidates(results: any[]): DestinationCandidate[] {
+  const out: DestinationCandidate[] = [];
+  const seen = new Set<string>();
+  for (const r of results || []) {
+    const type = DESTINATION_RESULT_TYPES[String(r?.result_type || '')];
+    if (!type || !r.place_id || typeof r.lat !== 'number' || typeof r.lon !== 'number') continue;
+    const countryCode = String(r.country_code || '').toUpperCase();
+    if (!/^[A-Z]{2}$/.test(countryCode)) continue;
+    const name = String(
+      (type === DestinationType.CITY && r.city) ||
+        (type === DestinationType.TOURIST_REGION && r.county) ||
+        (type === DestinationType.STATE && r.state) ||
+        (type === DestinationType.COUNTRY && r.country) ||
+        r.name ||
+        r.address_line1 ||
+        '',
+    ).trim();
+    if (!name) continue;
+    const regionParts =
+      type === DestinationType.COUNTRY
+        ? []
+        : [type === DestinationType.STATE ? null : r.state, r.country].filter((x) => x && x !== name);
+    const region = regionParts.join(', ');
+    const key = `${name}|${region}`.toLowerCase();
+    if (seen.has(key)) continue;
+    seen.add(key);
+    out.push({
+      placeId: String(r.place_id),
+      name: name.slice(0, 200),
+      region,
+      type,
+      countryCode,
+      latitude: r.lat,
+      longitude: r.lon,
+      timezone: typeof r.timezone?.name === 'string' ? r.timezone.name : null,
+    });
+  }
+  return out;
+}
+
 export interface LookupCandidate {
   placeId: string;
   name: string;
@@ -164,6 +225,51 @@ export class PlaceLookupService {
       }));
     this.toCache(cacheKey, results);
     return results;
+  }
+
+  // ==================== DESTINATIONS (app search for a place we don't have yet) ====================
+
+  /**
+   * Towns, cities, districts, states and countries matching what an app user typed
+   * (Geoapify geocoding, 1 credit; cached for an hour). Streets, shops and the like
+   * are left out. Nothing is saved.
+   */
+  async searchDestinations(query: string): Promise<DestinationCandidate[]> {
+    const q = String(query || '').trim();
+    if (q.length < 2) throw new BadRequestException('Type at least 2 letters of the destination name');
+    if (q.length > 100) throw new BadRequestException('The destination name is too long');
+    const params = new URLSearchParams({ text: q, limit: '10', format: 'json', lang: 'en' });
+    const cacheKey = `ds:${params.toString().toLowerCase()}`;
+    const cached = this.fromCache(cacheKey);
+    if (cached) return cached;
+
+    const data = await this.geoapify(`/v1/geocode/search?${params}`);
+    const results = toDestinationCandidates(data?.results || []);
+    this.toCache(cacheKey, results);
+    return results;
+  }
+
+  /** A short Wikipedia summary of a destination, or null. Never throws. */
+  async destinationSummary(name: string, latitude?: number, longitude?: number) {
+    try {
+      let wiki = await this.wikipedia(`en:${name}`, name);
+      if (wiki && /\bmay (also )?refer to\b/i.test(wiki.description)) wiki = null;
+      if (!wiki && typeof latitude === 'number' && typeof longitude === 'number') {
+        const geo = await this.wikiQuery({
+          list: 'geosearch',
+          gscoord: `${latitude}|${longitude}`,
+          gsradius: '10000',
+          gslimit: '20',
+        });
+        const title = bestTitle(name, (geo?.query?.geosearch || []).map((g: any) => String(g.title)));
+        if (title) wiki = await this.wikipedia(`en:${title}`, name);
+      }
+      if (!wiki || !wiki.description) return null;
+      return { title: wiki.title, url: wiki.url, description: wiki.description };
+    } catch (err) {
+      this.logger.warn(`Wikipedia summary for ${name} failed: ${(err as Error).message}`);
+      return null;
+    }
   }
 
   // ==================== NEARBY (suggested places for a destination) ====================

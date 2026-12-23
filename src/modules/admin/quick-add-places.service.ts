@@ -3,7 +3,7 @@ import { InjectModel } from '@nestjs/mongoose';
 import { plainToInstance } from 'class-transformer';
 import { validate, ValidationError } from 'class-validator';
 import { Model } from 'mongoose';
-import { PlaceCategory } from '../../common/enums';
+import { PlaceCategory, PlacePublishState } from '../../common/enums';
 import { Destination, DestinationDocument } from '../../database/schemas/destination.schema';
 import { Place, PlaceDocument } from '../../database/schemas/place.schema';
 import {
@@ -50,7 +50,7 @@ export class QuickAddPlacesService {
     return dest as any;
   }
 
-  private existingPlaces(destinationId: string) {
+  existingPlaces(destinationId: string) {
     return this.placeModel
       .find({ destinationId })
       .select('name slug location providerPlaceId')
@@ -99,7 +99,18 @@ export class QuickAddPlacesService {
     };
   }
 
-  private async addOne(dest: any, placeId: string, existing: any[], actorId: string): Promise<QuickAddResult> {
+  /**
+   * Adds one Geoapify place to the destination, filled from Geoapify + Wikipedia.
+   * `existing` is the destination's places so far; the new place is pushed onto it.
+   * Drafts unless another publish state is given.
+   */
+  async addOne(
+    dest: any,
+    placeId: string,
+    existing: any[],
+    actorId: string | undefined,
+    publishState: PlacePublishState = PlacePublishState.DRAFT,
+  ): Promise<QuickAddResult> {
     let details: any;
     try {
       details = await this.lookup.details(placeId);
@@ -146,7 +157,7 @@ export class QuickAddPlacesService {
     if (dropped.length) notes.push(`Left out because it did not pass the checks: ${dropped.join(', ')}.`);
 
     try {
-      const created = await this.createWithFallback(body, actorId, notes);
+      const created = await this.createWithFallback(body, actorId, notes, publishState);
       existing.push({ _id: created.id, name: created.name, providerPlaceId: body.providerPlaceId, location: { coordinates: [body.longitude, body.latitude] } });
       const filled = FILLED_LABELS.filter(([k]) => body[k] !== undefined).map(([, label]) => label);
       return { placeId, status: 'added', id: created.id, name: created.name, slug: created.slug, filled, notes };
@@ -157,14 +168,19 @@ export class QuickAddPlacesService {
   }
 
   /** A category or facility switched off in master data should not stop the place from being added. */
-  private async createWithFallback(body: Record<string, any>, actorId: string, notes: string[]) {
+  private async createWithFallback(
+    body: Record<string, any>,
+    actorId: string | undefined,
+    notes: string[],
+    publishState: PlacePublishState,
+  ) {
     try {
-      return await this.placesService.create(body as CreatePlaceDto, { actorId });
+      return await this.placesService.create(body as CreatePlaceDto, { actorId, publishState });
     } catch (err) {
       if (!(err instanceof BadRequestException)) throw err;
       const retry: Record<string, any> = { ...body, category: PlaceCategory.TOURIST_ATTRACTION };
       delete retry.facilities;
-      const created = await this.placesService.create(retry as CreatePlaceDto, { actorId });
+      const created = await this.placesService.create(retry as CreatePlaceDto, { actorId, publishState });
       notes.push('The suggested category or facilities are not in use, so it was saved as a Tourist attraction without facilities.');
       return created;
     }
