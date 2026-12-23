@@ -12,8 +12,10 @@ import {
   ItineraryItemType,
   PlacePublishState,
   PlaceStatus,
+  TimeOfDay,
   TripRole,
   TripStatus,
+  WeekDay,
 } from '../../common/enums';
 import {
   Destination,
@@ -35,6 +37,7 @@ import {
 import { Trip, TripDocument } from '../../database/schemas/trip.schema';
 import { User, UserDocument } from '../../database/schemas/user.schema';
 import { CreateDestinationDto } from '../destinations/dto/destinations.dto';
+import { cleanSeason } from '../destinations/destinations.service';
 import { CreatePlaceDto, UpdatePlaceDto } from '../places/dto/places.dto';
 import { PlacesService } from '../places/places.service';
 import { MasterDataKind } from '../../database/schemas/master-data.schema';
@@ -99,6 +102,11 @@ const COLUMNS: Record<ImportEntity, Record<string, string[]>> = {
     popularityScore: ['popularityscore', 'popularity'],
     featured: ['featured'],
     status: ['status'],
+    bestMonths: ['bestmonths', 'besttime', 'besttimetovisit'],
+    peakMonths: ['peakmonths', 'peakseason', 'busymonths'],
+    avoidMonths: ['avoidmonths', 'monthstoavoid', 'worstmonths'],
+    avoidReason: ['avoidreason', 'whyavoid'],
+    seasonNote: ['seasonnote', 'besttimenote'],
   },
   places: {
     name: ['name', 'placename', 'place'],
@@ -132,6 +140,16 @@ const COLUMNS: Record<ImportEntity, Record<string, string[]>> = {
     status: ['status'],
     statusNote: ['statusnote'],
     publishState: ['publishstate', 'publish', 'workflow'],
+    bestTimeOfDay: ['besttimeofday', 'timeofday'],
+    bestMonths: ['bestmonths', 'months'],
+    peakMonths: ['peakmonths', 'peakseason', 'busymonths'],
+    avoidMonths: ['avoidmonths', 'monthstoavoid', 'worstmonths'],
+    avoidReason: ['avoidreason', 'whyavoid'],
+    bestTimeNote: ['besttimenote', 'visitnote'],
+    busyHours: ['busyhours', 'peakhours', 'crowdedhours'],
+    quietHours: ['quiethours', 'offpeakhours', 'offhours'],
+    busyDays: ['busydays', 'crowdeddays', 'peakdays'],
+    crowdNote: ['crowdnote'],
   },
   hours: {
     placeSlug: ['placeslug', 'slug', 'place'],
@@ -219,6 +237,11 @@ const TEMPLATE_SAMPLES: Record<ImportEntity, Record<string, any>[]> = {
       popularityScore: 95,
       featured: 'TRUE',
       status: 'ACTIVE',
+      bestMonths: 'Nov|Dec|Jan|Feb',
+      peakMonths: 'Dec|Jan',
+      avoidMonths: 'Jun|Jul|Aug',
+      avoidReason: 'Monsoon: heavy rain, rough sea, many shacks closed',
+      seasonNote: 'Christmas and New Year week is the busiest and dearest',
     },
   ],
   places: [
@@ -254,6 +277,16 @@ const TEMPLATE_SAMPLES: Record<ImportEntity, Record<string, any>[]> = {
       status: 'ACTIVE',
       statusNote: '',
       publishState: 'PUBLISHED',
+      bestTimeOfDay: 'MORNING|EVENING',
+      bestMonths: 'Nov|Dec|Jan|Feb',
+      peakMonths: 'Dec|Jan',
+      avoidMonths: 'Jun|Jul|Aug',
+      avoidReason: 'Monsoon: swimming not allowed',
+      bestTimeNote: '',
+      busyHours: '16:00-19:00',
+      quietHours: '07:00-10:00',
+      busyDays: 'SAT|SUN',
+      crowdNote: 'Packed at sunset on weekends',
     },
     {
       name: 'Fort Aguada',
@@ -287,6 +320,16 @@ const TEMPLATE_SAMPLES: Record<ImportEntity, Record<string, any>[]> = {
       status: 'ACTIVE',
       statusNote: '',
       publishState: 'PUBLISHED',
+      bestTimeOfDay: 'EVENING',
+      bestMonths: '',
+      peakMonths: '',
+      avoidMonths: '',
+      avoidReason: '',
+      bestTimeNote: 'Sunset over the sea',
+      busyHours: '',
+      quietHours: '',
+      busyDays: '',
+      crowdNote: '',
     },
   ],
   trips: [
@@ -447,6 +490,9 @@ export class AdminImportService {
         { col: 'images', note: 'Optional. Multiple URLs separated by | or ;' },
         { col: 'featured', note: 'Optional. TRUE/FALSE, yes/no, 1/0' },
         { col: 'status', note: `Optional. ${Object.values(EntityStatus).join(', ')}` },
+        { col: 'bestMonths / peakMonths / avoidMonths', note: 'Optional. Best months to go, busiest months, months not to go. Names or numbers separated by |, e.g. Oct|Nov|Dec or 10|11|12. A month cannot be both best and to avoid.' },
+        { col: 'avoidReason', note: 'Optional. Why to avoid those months, e.g. "Very hot, above 42°C".' },
+        { col: 'seasonNote', note: 'Optional. Anything else about when to go.' },
       ];
     }
     if (entity === 'places') {
@@ -477,6 +523,13 @@ export class AdminImportService {
         { col: 'status', note: `Optional. ${Object.values(PlaceStatus).join(', ')} (INACTIVE hides the place)` },
         { col: 'statusNote', note: 'Optional, e.g. "Closed for restoration till 15 Jan".' },
         { col: 'publishState', note: `Optional, default PUBLISHED. One of: ${Object.values(PlacePublishState).join(', ')}. Only PUBLISHED places are shown in the app.` },
+        { col: 'bestTimeOfDay', note: `Optional. Separate with |. One of: ${Object.values(TimeOfDay).join(', ')}` },
+        { col: 'bestMonths / peakMonths / avoidMonths', note: 'Optional. Best months, busiest months, months not to go. Names or numbers separated by |, e.g. Oct|Nov or 10|11. A month cannot be both best and to avoid.' },
+        { col: 'avoidReason / bestTimeNote', note: 'Optional. Why to avoid those months; any other note on when to go.' },
+        { col: 'busyHours / quietHours', note: 'Optional. Most and least crowded hours, local 24-hour time, separated by |, e.g. 10:30-13:00|16:00-18:00' },
+        { col: 'busyDays', note: `Optional. Most crowded days, separated by |. One of: ${Object.values(WeekDay).join(', ')}` },
+        { col: 'crowdNote', note: 'Optional, e.g. "Tour buses arrive around 11:00".' },
+        { col: '(update mode)', note: 'With ?mode=update, filled best-time and crowd cells replace just those parts; empty cells keep what is saved.' },
       ];
     }
     if (entity === 'hours') {
@@ -823,6 +876,13 @@ export class AdminImportService {
           popularityScore: this.num(r.popularityScore, 'popularityScore'),
           featured: this.bool(r.featured, 'featured'),
           status: this.enumVal(r.status, EntityStatus, 'status'),
+          bestTimeToVisit: this.compact({
+            months: this.months(r.bestMonths, 'bestMonths'),
+            peakMonths: this.months(r.peakMonths, 'peakMonths'),
+            avoidMonths: this.months(r.avoidMonths, 'avoidMonths'),
+            avoidReason: this.str(r.avoidReason),
+            note: this.str(r.seasonNote),
+          }),
         };
 
         // Resolve parent destination by id or slug (may be created earlier in this file).
@@ -859,6 +919,7 @@ export class AdminImportService {
           throw new Error(msgs.join('; '));
         }
 
+        if (payload.bestTimeToVisit) payload.bestTimeToVisit = cleanSeason(payload.bestTimeToVisit);
         if (seenSlugs.has(slug)) {
           results.push({ row: rowNum, status: 'skipped', label, message: `duplicate slug "${slug}" earlier in file` });
           continue;
@@ -929,7 +990,7 @@ export class AdminImportService {
           continue;
         }
         seenSlugs.add(slug);
-        const existing = await this.placeModel.findOne({ slug }).select('_id name category tags facilities').exec();
+        const existing = await this.placeModel.findOne({ slug }).select('_id name category tags facilities bestTimeToVisit').exec();
         const updating = !!existing && mode === 'update';
         label = label || existing?.name || slug;
         if (existing && !updating) {
@@ -1024,6 +1085,22 @@ export class AdminImportService {
           bookingUrl: this.str(r.bookingUrl),
           status: this.enumVal(r.status, PlaceStatus, 'status'),
           statusNote: this.str(r.statusNote),
+          bestTimeToVisit: (() => {
+            const b = this.compact({
+              timeOfDay: this.list(r.bestTimeOfDay)?.map((t) => this.enumVal(t, TimeOfDay, 'bestTimeOfDay')!),
+              months: this.months(r.bestMonths, 'bestMonths'),
+              peakMonths: this.months(r.peakMonths, 'peakMonths'),
+              avoidMonths: this.months(r.avoidMonths, 'avoidMonths'),
+              avoidReason: this.str(r.avoidReason),
+              note: this.str(r.bestTimeNote),
+              busyHours: this.ranges(r.busyHours, 'busyHours'),
+              quietHours: this.ranges(r.quietHours, 'quietHours'),
+              busyDays: this.list(r.busyDays)?.map((d) => this.enumVal(d.slice(0, 3), WeekDay, 'busyDays')!),
+              crowdNote: this.str(r.crowdNote),
+            });
+            // Update mode: filled cells replace only their own parts.
+            return b && updating && existing?.bestTimeToVisit ? { ...existing.bestTimeToVisit, ...b } : b;
+          })(),
         };
         Object.keys(payload).forEach((k) => payload[k] === undefined && delete payload[k]);
         // An existing price list is kept when the row only says free / not free.
@@ -1546,6 +1623,37 @@ export class AdminImportService {
     if (!s) return undefined;
     const items = s.split(/[|;\n]/).map((x) => x.trim()).filter(Boolean);
     return items.length ? items : undefined;
+  }
+
+  /** "Oct|Nov|12" / "October; November" -> [10, 11, 12]. */
+  private months(v: CellValue | undefined, field: string): number[] | undefined {
+    const items = this.list(typeof v === 'number' ? String(v) : v);
+    if (!items) return undefined;
+    const names = ['jan', 'feb', 'mar', 'apr', 'may', 'jun', 'jul', 'aug', 'sep', 'oct', 'nov', 'dec'];
+    return items.map((item) => {
+      const n = /^\d{1,2}$/.test(item) ? Number(item) : names.indexOf(item.slice(0, 3).toLowerCase()) + 1;
+      if (!(n >= 1 && n <= 12)) throw new Error(`${field}: "${item}" is not a month (use Jan-Dec or 1-12)`);
+      return n;
+    });
+  }
+
+  /** "10:00-13:00|16:00-18:00" -> [{ from, to }]. */
+  private ranges(v: CellValue | undefined, field: string): { from: string; to: string }[] | undefined {
+    const items = this.list(v);
+    if (!items) return undefined;
+    return items.map((item) => {
+      const m = item.match(/^(\d{1,2}):(\d{2})\s*(?:-|–|to)\s*(\d{1,2}):(\d{2})$/i);
+      if (!m) throw new Error(`${field}: "${item}" is not a time range like 10:00-13:00`);
+      const t = (h: string, mm: string) => `${h.padStart(2, '0')}:${mm}`;
+      return { from: t(m[1], m[2]), to: t(m[3], m[4]) };
+    });
+  }
+
+  /** Drops undefined keys; undefined when nothing is left. */
+  private compact<T extends Record<string, any>>(o: T): Partial<T> | undefined {
+    const out: Record<string, any> = {};
+    for (const [k, v] of Object.entries(o)) if (v !== undefined) out[k] = v;
+    return Object.keys(out).length ? (out as Partial<T>) : undefined;
   }
 
   /** Master data code: "Water sports" / "water-sports" -> WATER_SPORTS. */

@@ -19,14 +19,19 @@ const PLACE_COLUMNS = [
   'images', 'imageCaptions', 'imageCredits', 'rating', 'reviewCount', 'shortDescription', 'tags', 'facilities', 'tips',
   'rules', 'isFree', 'minVisitMinutes', 'maxVisitMinutes', 'openingHours', 'website', 'phone', 'email', 'contactInfo',
   'bookingUrl', 'status', 'statusNote', 'publishState',
+  'bestTimeOfDay', 'bestMonths', 'peakMonths', 'avoidMonths', 'avoidReason', 'bestTimeNote',
+  'busyHours', 'quietHours', 'busyDays', 'crowdNote',
   // read only
   'id', 'lastVerifiedAt', 'completeness', 'missingSections', 'updatedAt',
 ];
 const HOURS_COLUMNS = ['placeSlug', 'day', 'date', 'closed', 'open', 'close', 'note', 'timezone', 'hoursNote', 'placeName'];
 const PRICE_COLUMNS = ['placeSlug', 'isFree', 'label', 'amount', 'currency', 'feeNote', 'placeName'];
 
-const TEXT_COLUMNS = ['date', 'open', 'close', 'slug', 'placeSlug', 'phone', 'lastVerifiedAt', 'updatedAt'];
+const TEXT_COLUMNS = ['date', 'open', 'close', 'busyHours', 'quietHours', 'slug', 'placeSlug', 'phone', 'lastVerifiedAt', 'updatedAt'];
 
+const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+const monthNames = (list: any) => (Array.isArray(list) ? list.map((m: number) => MONTHS[m - 1]).filter(Boolean).join('|') : '');
+const ranges = (list: any) => (Array.isArray(list) ? list.map((r: any) => `${r.from}-${r.to}`).join('|') : '');
 const iso = (d: any) => (d ? new Date(d).toISOString() : '');
 const join = (list: any) => (Array.isArray(list) ? list.join('|') : '');
 
@@ -66,6 +71,7 @@ export class AdminExportService {
         ? JSON.stringify(p.openingHours)
         : '';
     const c = placeCompleteness(p);
+    const best = p.bestTimeToVisit && typeof p.bestTimeToVisit === 'object' ? p.bestTimeToVisit : {};
     return {
       name: p.name,
       slug: p.slug,
@@ -99,6 +105,16 @@ export class AdminExportService {
       status: p.status,
       statusNote: p.statusNote || '',
       publishState: p.publishState || 'PUBLISHED',
+      bestTimeOfDay: join(best.timeOfDay),
+      bestMonths: monthNames(best.months),
+      peakMonths: monthNames(best.peakMonths),
+      avoidMonths: monthNames(best.avoidMonths),
+      avoidReason: best.avoidReason || '',
+      bestTimeNote: best.note || '',
+      busyHours: ranges(best.busyHours),
+      quietHours: ranges(best.quietHours),
+      busyDays: join(best.busyDays),
+      crowdNote: best.crowdNote || '',
       id: p._id,
       lastVerifiedAt: iso(p.lastVerifiedAt),
       completeness: `${c.score}/${c.total}`,

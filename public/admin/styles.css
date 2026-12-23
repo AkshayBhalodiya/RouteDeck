@@ -1366,3 +1366,6 @@ body.is-editor [data-admin-only] { display: none !important; }
 .qa-skip { color: var(--muted); }
 .qa-fail { color: var(--danger); }
 .qa-footer { display: flex; justify-content: space-between; align-items: center; gap: 12px; padding-top: 12px; border-top: 1px solid var(--border); margin-top: 12px; }
+
+.dest-season { border: 1px solid var(--border); border-radius: 8px; padding: 8px 12px 4px; margin: 0 0 12px; }
+.dest-season legend { font-weight: 600; padding: 0 4px; }

@@ -1803,6 +1803,133 @@ describe('RouteDeck Backend End-to-End Tests (MongoDB)', () => {
     });
   });
 
+  describe('14. Best time to visit, seasons and crowds', () => {
+    const admin = () => ({ Authorization: `Bearer ${adminToken}` });
+    const importCsv = (entity: string, lines: string[], qs = '') =>
+      request(app.getHttpServer())
+        .post(`/api/v1/admin/import/${entity}${qs}`)
+        .set(admin())
+        .attach('file', Buffer.from(lines.join('\n'), 'utf8'), { filename: `e2e-${runId}-${entity}.csv`, contentType: 'text/csv' });
+    const importedSlug = `e2e-season-${runId}`;
+
+    afterAll(async () => {
+      await connection.collection('destinations').deleteMany({ slug: importedSlug });
+    });
+
+    it('Destinations take best, peak and avoid months; the app reads them', async () => {
+      await request(app.getHttpServer())
+        .put(`/api/v1/admin/destinations/${destinationId}`)
+        .set(admin())
+        .send({ bestTimeToVisit: { months: [1, 11, 12, 2, 11], peakMonths: [12, 1], avoidMonths: [7, 6], avoidReason: ' Monsoon ' } })
+        .expect(200);
+      const pub = await request(app.getHttpServer()).get(`/api/v1/destinations/${destinationId}`).expect(200);
+      expect(pub.body.data.bestTimeToVisit).toEqual({ months: [1, 2, 11, 12], peakMonths: [1, 12], avoidMonths: [6, 7], avoidReason: 'Monsoon' });
+
+      const clash = await request(app.getHttpServer())
+        .put(`/api/v1/admin/destinations/${destinationId}`)
+        .set(admin())
+        .send({ bestTimeToVisit: { months: [6], avoidMonths: [6] } })
+        .expect(400);
+      expect(JSON.stringify(clash.body)).toContain('bestTimeToVisit.avoidMonths');
+      await request(app.getHttpServer())
+        .put(`/api/v1/admin/destinations/${destinationId}`)
+        .set(admin())
+        .send({ bestTimeToVisit: { months: [13] } })
+        .expect(400);
+    });
+
+    it('Places take busy hours, quiet hours, busy days and months to avoid', async () => {
+      const res = await request(app.getHttpServer())
+        .put(`/api/v1/admin/places/${placeId}`)
+        .set(admin())
+        .send({
+          bestTimeToVisit: {
+            timeOfDay: ['MORNING'],
+            months: [11, 12],
+            avoidMonths: [6],
+            avoidReason: 'Rough sea',
+            busyHours: [{ from: '16:00', to: '19:00' }, { from: '11:00', to: '13:00' }],
+            quietHours: [{ from: '07:00', to: '09:30' }],
+            busyDays: ['SUN', 'SAT', 'SUN'],
+            crowdNote: 'Packed at sunset',
+          },
+        });
+      expect(res.status).toBe(200);
+      const pub = await request(app.getHttpServer()).get(`/api/v1/places/${placeId}`).expect(200);
+      expect(pub.body.data.bestTimeToVisit).toEqual({
+        timeOfDay: ['MORNING'],
+        months: [11, 12],
+        avoidMonths: [6],
+        avoidReason: 'Rough sea',
+        busyHours: [{ from: '11:00', to: '13:00' }, { from: '16:00', to: '19:00' }],
+        quietHours: [{ from: '07:00', to: '09:30' }],
+        busyDays: ['SUN', 'SAT'],
+        crowdNote: 'Packed at sunset',
+      });
+
+      const bad = await request(app.getHttpServer())
+        .put(`/api/v1/admin/places/${placeId}`)
+        .set(admin())
+        .send({ bestTimeToVisit: { busyHours: [{ from: '18:00', to: '10:00' }], quietHours: [{ from: '7am', to: '9' }] } })
+        .expect(400);
+      expect(JSON.stringify(bad.body)).toMatch(/HH:mm/);
+      const backwards = await request(app.getHttpServer())
+        .put(`/api/v1/admin/places/${placeId}`)
+        .set(admin())
+        .send({ bestTimeToVisit: { busyHours: [{ from: '18:00', to: '10:00' }] } })
+        .expect(400);
+      expect(JSON.stringify(backwards.body)).toContain('must end after it starts');
+    });
+
+    it('Imports read month names and time ranges; update mode keeps parts left empty; export writes them back', async () => {
+      const dest = await importCsv('destinations', [
+        'name,slug,type,countryCode,latitude,longitude,bestMonths,peakMonths,avoidMonths,avoidReason,seasonNote',
+        `Season Town,${importedSlug},CITY,IN,24.58,73.71,Oct|November|3,Dec|Jan,May|Jun,Very hot,Lakes full after monsoon`,
+      ]).expect(201);
+      expect(dest.body.data.rows[0]).toMatchObject({ status: 'created' });
+      const saved = await connection.collection('destinations').findOne({ slug: importedSlug });
+      expect(saved?.bestTimeToVisit).toEqual({ months: [3, 10, 11], peakMonths: [1, 12], avoidMonths: [5, 6], avoidReason: 'Very hot', note: 'Lakes full after monsoon' });
+
+      const badDest = await importCsv('destinations', [
+        'name,slug,type,countryCode,latitude,longitude,bestMonths',
+        `Bad Season,${importedSlug}-bad,CITY,IN,24.58,73.71,Smarch`,
+      ], '?dryRun=true').expect(201);
+      expect(badDest.body.data.rows[0].message).toContain('is not a month');
+
+      const slug = `e2e-baga-${runId}`;
+      const upd = await importCsv('places', [
+        'slug,quietHours,busyDays,peakMonths',
+        `${slug},06:30-08:00|21:00 - 22:00,Saturday|sun,Dec`,
+      ], '?mode=update').expect(201);
+      expect(upd.body.data).toMatchObject({ updated: 1, failed: 0 });
+      const place = await request(app.getHttpServer()).get(`/api/v1/admin/places/${placeId}`).set(admin()).expect(200);
+      expect(place.body.data.bestTimeToVisit).toMatchObject({
+        months: [11, 12],
+        peakMonths: [12],
+        avoidMonths: [6],
+        busyHours: [{ from: '11:00', to: '13:00' }, { from: '16:00', to: '19:00' }],
+        quietHours: [{ from: '06:30', to: '08:00' }, { from: '21:00', to: '22:00' }],
+        busyDays: ['SAT', 'SUN'],
+      });
+
+      const badPlace = await importCsv('places', ['slug,busyHours', `${slug},noon-ish`], '?mode=update&dryRun=true').expect(201);
+      expect(badPlace.body.data.rows[0].message).toContain('not a time range');
+
+      const out = await request(app.getHttpServer())
+        .get(`/api/v1/admin/export/places?format=csv&destinationId=${destinationId}`)
+        .set(admin())
+        .expect(200);
+      const [header, ...lines] = out.text.replace(/^\uFEFF/, '').trim().split(/\r?\n/);
+      const cols = header.split(',');
+      const row = lines.find((l) => l.startsWith(`E2E Baga Beach,${slug},`) || l.includes(`,${slug},`))!;
+      expect(row).toBeDefined();
+      for (const c of ['bestMonths', 'peakMonths', 'avoidMonths', 'busyHours', 'quietHours', 'busyDays', 'crowdNote']) expect(cols).toContain(c);
+      expect(row).toContain('Nov|Dec');
+      expect(row).toContain('06:30-08:00|21:00-22:00');
+      expect(row).toContain('SAT|SUN');
+    });
+  });
+
   describe('5. AI Planner, Travel Integrations & Account Lifecycle', () => {
     it('AI Planner: generate (202), poll job, modify, and save', async () => {
       const genRes = await request(app.getHttpServer())

@@ -31,6 +31,49 @@ const PE_FIELD_TAB = {
 };
 
 const PE_DAYS = ['MON', 'TUE', 'WED', 'THU', 'FRI', 'SAT', 'SUN'];
+
+function peMonthsRow(label, months) {
+  if (!months.length) return '';
+  const text = [...months].sort((a, b) => a - b).map((m) => peEnumLabel('months', m).slice(0, 3)).join(', ');
+  return `<div class="ap-kv"><span>${escapeHtml(label)}</span><span>${escapeHtml(text)}</span></div>`;
+}
+
+function peCrowdPreview(v) {
+  const busy = peParseRanges(v.busyHours).ranges;
+  const quiet = peParseRanges(v.quietHours).ranges;
+  const row = (label, text) => (text ? `<div class="ap-kv"><span>${label}</span><span>${escapeHtml(text)}</span></div>` : '');
+  return [
+    row('Quiet', quiet.map((r) => `${r.from}–${r.to}`).join(', ')),
+    row('Busy', busy.map((r) => `${r.from}–${r.to}`).join(', ')),
+    row('Busiest days', PE_DAYS.filter((d) => v.busyDays.includes(d)).map((d) => peEnumLabel('days', d).slice(0, 3)).join(', ')),
+    v.crowdNote ? `<div class="ap-note">${escapeHtml(v.crowdNote)}</div>` : '',
+  ].join('');
+}
+
+/** [{from,to}] -> "10:00-13:00, 16:00-18:00". */
+function peRangesToText(ranges) {
+  return (ranges || []).map((r) => `${r.from}-${r.to}`).join(', ');
+}
+
+/** "10:00-13:00, 9:30 - 10:00" -> { ranges: [{from,to}], bad: [pieces that don't parse] }. */
+function peParseRanges(text) {
+  const ranges = [];
+  const bad = [];
+  const pad = (t) => (t.length === 4 ? `0${t}` : t);
+  String(text || '')
+    .split(/[,;|]/)
+    .map((x) => x.trim())
+    .filter(Boolean)
+    .forEach((piece) => {
+      const m = piece.match(/^(\d{1,2}:\d{2})\s*[-–to]+\s*(\d{1,2}:\d{2})$/);
+      const from = m && pad(m[1]);
+      const to = m && pad(m[2]);
+      const ok = (t) => /^([01]\d|2[0-3]):[0-5]\d$/.test(t);
+      if (m && ok(from) && ok(to) && from < to) ranges.push({ from, to });
+      else bad.push(piece);
+    });
+  return { ranges, bad };
+}
 const PE_MAX_IMAGE_BYTES = 4 * 1024 * 1024;
 const PE_MIN_W = 600;
 const PE_MIN_H = 400;
@@ -140,6 +183,13 @@ function peFormFromPlace(p) {
       timeOfDay: [...(p?.bestTimeToVisit?.timeOfDay || [])],
       months: [...(p?.bestTimeToVisit?.months || [])],
       note: p?.bestTimeToVisit?.note || '',
+      peakMonths: [...(p?.bestTimeToVisit?.peakMonths || [])],
+      avoidMonths: [...(p?.bestTimeToVisit?.avoidMonths || [])],
+      avoidReason: p?.bestTimeToVisit?.avoidReason || '',
+      busyDays: [...(p?.bestTimeToVisit?.busyDays || [])],
+      busyHours: peRangesToText(p?.bestTimeToVisit?.busyHours),
+      quietHours: peRangesToText(p?.bestTimeToVisit?.quietHours),
+      crowdNote: p?.bestTimeToVisit?.crowdNote || '',
     },
     tags: [...(p?.tags || [])],
     facilities: [...(p?.facilities || [])],
@@ -493,6 +543,8 @@ const PE_RENDERERS = {
 
   visit() {
     const v = pe.form.visit;
+    const monthChips = (label, path, picked) =>
+      field(label, `<div class="pe-chips">${(pe.enums?.months || []).map((m) => `<label class="pe-chip ${picked.includes(m.value) ? 'on' : ''}"><input type="checkbox" data-list="${path}" data-type="number" value="${m.value}" ${picked.includes(m.value) ? 'checked' : ''} />${escapeHtml(m.label.slice(0, 3))}</label>`).join('')}</div>`);
     return `
       <h4 class="pe-h">Visit info</h4>
       <div class="form-row">
@@ -500,8 +552,18 @@ const PE_RENDERERS = {
         ${field('Longest visit (minutes)', `<input type="number" data-bind="visit.maxMinutes" data-type="number" min="1" step="5" value="${escapeHtml(String(v.maxMinutes))}" />`)}
       </div>
       ${field('Best time of day', `<div class="pe-chips">${(pe.enums?.timeOfDay || []).map((t) => `<label class="pe-chip ${v.timeOfDay.includes(t.value) ? 'on' : ''}"><input type="checkbox" data-list="visit.timeOfDay" value="${t.value}" ${v.timeOfDay.includes(t.value) ? 'checked' : ''} />${escapeHtml(t.label)}</label>`).join('')}</div>`)}
-      ${field('Best months', `<div class="pe-chips">${(pe.enums?.months || []).map((m) => `<label class="pe-chip ${v.months.includes(m.value) ? 'on' : ''}"><input type="checkbox" data-list="visit.months" data-type="number" value="${m.value}" ${v.months.includes(m.value) ? 'checked' : ''} />${escapeHtml(m.label.slice(0, 3))}</label>`).join('')}</div>`)}
+      ${monthChips('Best months', 'visit.months', v.months)}
       ${field('Note', `<input data-bind="visit.note" value="${escapeHtml(v.note)}" maxlength="500" placeholder="e.g. Come at sunset for the views" />`)}
+      ${monthChips('Peak season (most crowded)', 'visit.peakMonths', v.peakMonths)}
+      ${monthChips('Months to avoid', 'visit.avoidMonths', v.avoidMonths)}
+      ${field('Why avoid them', `<input data-bind="visit.avoidReason" value="${escapeHtml(v.avoidReason)}" maxlength="300" placeholder="e.g. Monsoon: boat rides stop" />`)}
+      <h4 class="pe-h">Crowds</h4>
+      <div class="form-row">
+        ${field('Busy hours', `<input data-bind="visit.busyHours" value="${escapeHtml(v.busyHours)}" placeholder="e.g. 10:30-13:00, 16:00-18:00" />`, 'Local time, 24-hour. Separate ranges with commas.')}
+        ${field('Quiet hours', `<input data-bind="visit.quietHours" value="${escapeHtml(v.quietHours)}" placeholder="e.g. 09:00-10:30" />`, 'Best hours for fewer people.')}
+      </div>
+      ${field('Busiest days', `<div class="pe-chips">${PE_DAYS.map((d) => `<label class="pe-chip ${v.busyDays.includes(d) ? 'on' : ''}"><input type="checkbox" data-list="visit.busyDays" value="${d}" ${v.busyDays.includes(d) ? 'checked' : ''} />${escapeHtml(peEnumLabel('days', d).slice(0, 3))}</label>`).join('')}</div>`)}
+      ${field('Crowd note', `<input data-bind="visit.crowdNote" value="${escapeHtml(v.crowdNote)}" maxlength="300" placeholder="e.g. Tour buses arrive around 11:00" />`)}
     `;
   },
 
@@ -626,7 +688,8 @@ function peRenderPreview() {
           ${f.location.address ? `<div class="ap-address">📍 ${escapeHtml(f.location.address)}</div>` : ''}
           ${section('Opening hours', days.length || f.hours.note ? `${days.map(([d, t]) => `<div class="ap-kv"><span>${escapeHtml(peEnumLabel('days', d))}</span><span>${escapeHtml(t)}</span></div>`).join('')}${f.hours.note ? `<div class="ap-note">${escapeHtml(f.hours.note)}</div>` : ''}` : '')}
           ${section('Entry fee', fee ? `${fee}${f.fee.note ? `<div class="ap-note">${escapeHtml(f.fee.note)}</div>` : ''}` : '')}
-          ${section('Plan your visit', dur || f.visit.timeOfDay.length || f.visit.months.length ? `${dur ? `<div class="ap-kv"><span>Time needed</span><strong>${dur}</strong></div>` : ''}${f.visit.timeOfDay.length ? `<div class="ap-kv"><span>Best time</span><span>${f.visit.timeOfDay.map((t) => escapeHtml(peEnumLabel('timeOfDay', t))).join(', ')}</span></div>` : ''}${f.visit.months.length ? `<div class="ap-kv"><span>Best months</span><span>${[...f.visit.months].sort((a, b) => a - b).map((m) => escapeHtml(peEnumLabel('months', m).slice(0, 3))).join(', ')}</span></div>` : ''}${f.visit.note ? `<div class="ap-note">${escapeHtml(f.visit.note)}</div>` : ''}` : '')}
+          ${section('Plan your visit', dur || f.visit.timeOfDay.length || f.visit.months.length || f.visit.peakMonths.length || f.visit.avoidMonths.length ? `${dur ? `<div class="ap-kv"><span>Time needed</span><strong>${dur}</strong></div>` : ''}${f.visit.timeOfDay.length ? `<div class="ap-kv"><span>Best time</span><span>${f.visit.timeOfDay.map((t) => escapeHtml(peEnumLabel('timeOfDay', t))).join(', ')}</span></div>` : ''}${f.visit.months.length ? `<div class="ap-kv"><span>Best months</span><span>${[...f.visit.months].sort((a, b) => a - b).map((m) => escapeHtml(peEnumLabel('months', m).slice(0, 3))).join(', ')}</span></div>` : ''}${f.visit.note ? `<div class="ap-note">${escapeHtml(f.visit.note)}</div>` : ''}${peMonthsRow('Peak season', f.visit.peakMonths)}${peMonthsRow('Avoid', f.visit.avoidMonths)}${f.visit.avoidReason ? `<div class="ap-note">${escapeHtml(f.visit.avoidReason)}</div>` : ''}` : '')}
+          ${section('Crowds', peCrowdPreview(f.visit))}
           ${section('Tags', f.tags.length ? `<div class="ap-tags">${f.tags.map((t) => `<span>${escapeHtml(peMasterLabel('TAG', t))}</span>`).join('')}</div>` : '')}
           ${section('Facilities', f.facilities.length ? `<div class="ap-tags">${f.facilities.map((t) => `<span>${escapeHtml(peMasterLabel('FACILITY', t))}</span>`).join('')}</div>` : '')}
           ${section('Tips', list(f.tips.filter((t) => t.trim())))}
@@ -1067,6 +1130,12 @@ function peValidate() {
   if (mn !== '' && (!Number.isInteger(+mn) || +mn < 1)) add('visit', 'Shortest visit must be a whole number of minutes');
   if (mx !== '' && (!Number.isInteger(+mx) || +mx < 1)) add('visit', 'Longest visit must be a whole number of minutes');
   if (mn !== '' && mx !== '' && +mn > +mx) add('visit', 'Shortest visit is longer than the longest visit');
+  const clash = f.visit.avoidMonths.filter((m) => f.visit.months.includes(m));
+  if (clash.length) add('visit', `${clash.map((m) => peEnumLabel('months', m)).join(', ')}: a month can't be both best and to avoid`);
+  for (const [key, label] of [['busyHours', 'Busy hours'], ['quietHours', 'Quiet hours']]) {
+    const parsed = peParseRanges(f.visit[key]);
+    if (parsed.bad.length) add('visit', `${label}: "${parsed.bad[0]}" is not a range like 10:00-13:00`);
+  }
   const c = f.contact;
   if (c.phone.trim() && !PE_PHONE.test(c.phone.trim())) add('contact', 'Phone must be in international format, e.g. +91 562 222 6431');
   if (c.email.trim() && !PE_EMAIL.test(c.email.trim())) add('contact', 'Email is not valid');
@@ -1120,14 +1189,22 @@ function pePayload() {
           ...(num(f.visit.maxMinutes) != null ? { maxMinutes: num(f.visit.maxMinutes) } : {}),
         }
       : null;
-  const bestTimeToVisit =
-    f.visit.timeOfDay.length || f.visit.months.length || str(f.visit.note)
-      ? {
-          ...(f.visit.timeOfDay.length ? { timeOfDay: f.visit.timeOfDay } : {}),
-          ...(f.visit.months.length ? { months: [...f.visit.months].sort((a, b) => a - b) } : {}),
-          ...(str(f.visit.note) ? { note: str(f.visit.note) } : {}),
-        }
-      : null;
+  const sortedMonths = (list) => [...list].sort((a, b) => a - b);
+  const busyHours = peParseRanges(f.visit.busyHours).ranges;
+  const quietHours = peParseRanges(f.visit.quietHours).ranges;
+  const bestTime = {
+    ...(f.visit.timeOfDay.length ? { timeOfDay: f.visit.timeOfDay } : {}),
+    ...(f.visit.months.length ? { months: sortedMonths(f.visit.months) } : {}),
+    ...(str(f.visit.note) ? { note: str(f.visit.note) } : {}),
+    ...(f.visit.peakMonths.length ? { peakMonths: sortedMonths(f.visit.peakMonths) } : {}),
+    ...(f.visit.avoidMonths.length ? { avoidMonths: sortedMonths(f.visit.avoidMonths) } : {}),
+    ...(str(f.visit.avoidReason) ? { avoidReason: str(f.visit.avoidReason) } : {}),
+    ...(busyHours.length ? { busyHours } : {}),
+    ...(quietHours.length ? { quietHours } : {}),
+    ...(f.visit.busyDays.length ? { busyDays: PE_DAYS.filter((d) => f.visit.busyDays.includes(d)) } : {}),
+    ...(str(f.visit.crowdNote) ? { crowdNote: str(f.visit.crowdNote) } : {}),
+  };
+  const bestTimeToVisit = Object.keys(bestTime).length ? bestTime : null;
 
   const contactInfo = {};
   if (str(f.contact.phone)) contactInfo.phone = str(f.contact.phone);
