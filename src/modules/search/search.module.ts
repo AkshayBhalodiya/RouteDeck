@@ -1,8 +1,10 @@
 import { Module } from '@nestjs/common';
+import { DestinationsModule } from '../destinations/destinations.module';
 import { SearchController } from './search.controller';
 import { SearchService } from './search.service';
 
 @Module({
+  imports: [DestinationsModule],
   controllers: [SearchController],
   providers: [SearchService],
 })

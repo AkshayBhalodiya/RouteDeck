@@ -731,8 +731,11 @@ export class AdminController {
   @Roles(UserRole.ADMIN, UserRole.EDITOR)
   @ResponseMessage('Admin destinations retrieved successfully')
   @ApiOperation({ summary: 'List all destinations including inactive (Admin only)' })
-  listDestinations(@Query() query: ListDestinationsQueryDto) {
-    return this.destinationsService.list(query, true);
+  async listDestinations(@Query() query: ListDestinationsQueryDto) {
+    const res: any = await this.destinationsService.list(query, true);
+    const trips = await this.destinationsService.tripCounts(res.data.map((d: any) => String(d.id)));
+    res.data = res.data.map((d: any) => ({ ...d, tripCount: trips[String(d.id)] || 0 }));
+    return res;
   }
 
   @Post('destinations')

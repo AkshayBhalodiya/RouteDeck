@@ -19,7 +19,7 @@ export const AUTO_FILL_TARGET = 12;
 /** Fewer well-known sights than this → top up with other sights nearby. */
 const AUTO_FILL_MIN = 6;
 /** Stop starting new places after this long, so the request ends in time; the next call goes on. */
-const FILL_BUDGET_MS = 7_000;
+const FILL_BUDGET_MS = 6_000;
 const FILL_PARALLEL = 4;
 /** Two destinations with the same name this close are the same one. */
 const SAME_DESTINATION_KM = 30;
@@ -35,8 +35,9 @@ export interface AutoFillStatus {
 /**
  * Destinations the app adds by itself: when a user searches for a destination we
  * don't have, the app shows matches from the map (Geoapify), and the one the user
- * picks is created right away and filled with well-known sights (Geoapify +
- * Wikipedia). Both go live at once; admin sees them tagged "Auto-added" to review.
+ * picks is created right away; the app then calls fill() while the user is on the
+ * screen, and well-known sights (Geoapify + Wikipedia) are added a few at a time.
+ * Both go live at once; admin sees them tagged "Auto-added" to review.
  */
 @Injectable()
 export class DestinationDiscoveryService {
@@ -66,12 +67,31 @@ export class DestinationDiscoveryService {
   }
 
   /**
-   * Adds the picked match as a destination (or finds the one we have) and fills it
-   * with places. Safe to call again: it goes on filling where the last call stopped.
+   * Map matches for text being typed, for search suggestions. Never throws: when the
+   * map can't be reached, suggestions just show our own destinations.
    */
-  async discover(q: string, placeId: string, userId: string) {
-    const candidates = await this.lookup.searchDestinations(q);
-    const c = candidates.find((x) => x.placeId === placeId);
+  async suggest(q: string) {
+    try {
+      const candidates = await this.lookup.autocompleteDestinations(q);
+      const out = await Promise.all(
+        candidates.map(async (c) => {
+          const existing = await this.findExistingDestination(c);
+          return { ...c, existingId: existing ? String(existing._id) : null, available: !existing || existing.status === EntityStatus.ACTIVE };
+        }),
+      );
+      return out.filter((r) => r.available);
+    } catch (err) {
+      this.logger.warn(`Destination suggestions for "${q}" failed: ${(err as Error).message}`);
+      return [];
+    }
+  }
+
+  /**
+   * Adds the picked match as a destination (or finds the one we have) and returns it
+   * at once, without places. The app then calls fill() until autoFill.done.
+   */
+  async discover(q: string, placeId: string, userId?: string | null) {
+    const c = await this.findCandidate(q, placeId);
     if (!c) throw new BadRequestException('That result is no longer in the search. Search again and pick it.');
 
     let dest: any = await this.findExistingDestination(c);
@@ -80,23 +100,37 @@ export class DestinationDiscoveryService {
       throw new NotFoundException('This destination is not available');
     }
     if (!dest) {
-      dest = await this.createFrom(c, userId);
+      dest = await this.createFrom(c, userId || null);
       created = true;
     }
-
-    let autoFill: AutoFillStatus | null = null;
-    if (dest.autoAdded) autoFill = await this.fill(String(dest._id));
-
+    const full: any = await this.destinationModel.findById(dest._id).select('autoAdded autoFill').lean().exec();
     return {
       created,
       destination: await this.destinations.getById(String(dest._id)),
-      autoFill,
+      autoFill: full?.autoAdded ? fillStatus(full.autoFill) : null,
     };
+  }
+
+  /** The match the user picked: from suggestions (autocomplete) or from a full search. Both are cached. */
+  private async findCandidate(q: string, placeId: string): Promise<DestinationCandidate | null> {
+    const fromSuggest = await this.lookup.autocompleteDestinations(q).catch(() => [] as DestinationCandidate[]);
+    const hit = fromSuggest.find((x) => x.placeId === placeId);
+    if (hit) return hit;
+    const fromSearch = await this.lookup.searchDestinations(q);
+    return fromSearch.find((x) => x.placeId === placeId) || null;
+  }
+
+  /** Adds the next few places of an auto-added destination. Public; the app calls it until done. */
+  async fillPublic(destinationId: string) {
+    const dest: any = await this.destinationModel.findById(destinationId).select('autoAdded status').lean().exec();
+    if (!dest || dest.status !== EntityStatus.ACTIVE) throw new NotFoundException('Destination not found');
+    if (!dest.autoAdded) return { added: 0, skipped: 0, failed: 0, remaining: 0, done: true };
+    return this.fill(destinationId);
   }
 
   // ==================== CREATE ====================
 
-  private async createFrom(c: DestinationCandidate, userId: string) {
+  private async createFrom(c: DestinationCandidate, userId: string | null) {
     const summary = await this.lookup.destinationSummary(c.name, c.latitude, c.longitude);
     const doc = {
       name: c.name,

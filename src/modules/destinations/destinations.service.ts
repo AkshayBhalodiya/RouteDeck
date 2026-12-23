@@ -62,7 +62,7 @@ export class DestinationsService {
     ]);
 
     return {
-      data: items.map((d) => d.toJSON()),
+      data: items.map((d) => includeInactive ? d.toJSON() : toPublicDestination(d.toJSON())),
       meta: buildPaginationMeta(page, limit, total),
     };
   }
@@ -73,7 +73,7 @@ export class DestinationsService {
       .sort({ popularityScore: -1 })
       .limit(limit)
       .exec();
-    return items.map((d) => d.toJSON());
+    return items.map((d) => toPublicDestination(d.toJSON()));
   }
 
   async popular(limit = 10) {
@@ -82,7 +82,7 @@ export class DestinationsService {
       .sort({ popularityScore: -1 })
       .limit(limit)
       .exec();
-    return items.map((d) => d.toJSON());
+    return items.map((d) => toPublicDestination(d.toJSON()));
   }
 
   async search(q: string, page = 1, limit = 20) {
@@ -106,7 +106,7 @@ export class DestinationsService {
     ]);
 
     return {
-      data: items.map((d) => d.toJSON()),
+      data: items.map((d) => toPublicDestination(d.toJSON())),
       meta: buildPaginationMeta(page, limit, total),
     };
   }
@@ -124,9 +124,23 @@ export class DestinationsService {
       .exec();
 
     return {
-      ...destination.toJSON(),
+      ...toPublicDestination(destination.toJSON()),
       relatedPlaces: relatedPlaces.map((p) => p.toJSON()),
     };
+  }
+
+  /** Counts an app user opening the destination; admin sorts auto-added ones by it. */
+  async countView(id: string) {
+    await this.destinationModel.updateOne({ _id: id }, { $inc: { viewCount: 1 }, $set: { lastViewedAt: new Date() } }).exec();
+  }
+
+  /** Trips per destination, for the admin list. */
+  async tripCounts(ids: string[]): Promise<Record<string, number>> {
+    if (!ids.length) return {};
+    const rows = await this.tripModel
+      .aggregate([{ $match: { destinationId: { $in: ids }, deletedAt: null } }, { $group: { _id: '$destinationId', n: { $sum: 1 } } }])
+      .exec();
+    return Object.fromEntries(rows.map((r: any) => [String(r._id), r.n]));
   }
 
   async create(dto: CreateDestinationDto) {
@@ -205,4 +219,17 @@ export function cleanSeason(input: SeasonDto | null | undefined): Record<string,
   const errors = seasonErrors(out, 'bestTimeToVisit');
   if (errors.length) throw fieldErrors(errors);
   return Object.keys(out).length ? out : null;
+}
+
+/** What the app may see of a destination: no ids of who added or reviewed it, no work list. */
+export function toPublicDestination(d: Record<string, any>) {
+  const { addedByUserId, reviewedBy, autoFill, viewCount, lastViewedAt, providerPlaceId, ...rest } = d;
+  void addedByUserId; void reviewedBy; void viewCount; void lastViewedAt; void providerPlaceId;
+  return {
+    ...rest,
+    autoAdded: !!d.autoAdded,
+    /** Curated by the team, or an auto-added one the team has checked. */
+    verified: !d.autoAdded || !!d.reviewedAt,
+    ...(d.autoAdded ? { placesStatus: { added: autoFill?.added || 0, done: !!autoFill?.finishedAt } } : {}),
+  };
 }

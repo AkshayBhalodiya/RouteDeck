@@ -1939,6 +1939,7 @@ describe('RouteDeck Backend End-to-End Tests (MongoDB)', () => {
     let fetchSpy: jest.SpyInstance;
     let keySpy: jest.SpyInstance;
     let newId = '';
+    let geocodeCalls = 0;
 
     const json = (body: any) =>
       ({ ok: true, status: 200, json: async () => body }) as unknown as Response;
@@ -1948,7 +1949,8 @@ describe('RouteDeck Backend End-to-End Tests (MongoDB)', () => {
       keySpy = jest.spyOn(PlaceLookupService.prototype as any, 'apiKey', 'get').mockReturnValue('e2e-key');
       fetchSpy = jest.spyOn(global, 'fetch').mockImplementation(async (input: any) => {
         const url = new URL(String(input));
-        if (url.host === 'api.geoapify.com' && url.pathname === '/v1/geocode/search') {
+        if (url.host === 'api.geoapify.com' && ['/v1/geocode/search', '/v1/geocode/autocomplete'].includes(url.pathname)) {
+          geocodeCalls++;
           return json({
             results: [
               { result_type: 'street', place_id: 'e2e-street', name: `${cityName} Road`, lat: 26.9, lon: 70.9, country_code: 'in' },
@@ -2009,32 +2011,62 @@ describe('RouteDeck Backend End-to-End Tests (MongoDB)', () => {
       expect(res.body.data.attribution.length).toBeGreaterThan(0);
     });
 
-    it('Picking a match adds the destination and its well-known places, live at once', async () => {
+    it('Search suggestions and results offer the map match while we have no such destination', async () => {
+      const short = await request(app.getHttpServer()).get('/api/v1/search/suggestions?q=ja').expect(200);
+      expect(short.body.data.suggestions.find((x: any) => x.kind === 'NEW_DESTINATION')).toBeUndefined();
+
+      const sug = await request(app.getHttpServer()).get(`/api/v1/search/suggestions?q=${cityName}`).expect(200);
+      expect(sug.body.data.suggestions).toContainEqual(
+        expect.objectContaining({ id: cityPlaceId, label: cityName, kind: 'NEW_DESTINATION', countryCode: 'IN', region: 'Rajasthan, India' }),
+      );
+      const before = geocodeCalls;
+      await request(app.getHttpServer()).get(`/api/v1/search/suggestions?q=${cityName.toUpperCase()}`).expect(200);
+      expect(geocodeCalls).toBe(before); // cached and shared, whatever the case
+
+      const res = await request(app.getHttpServer()).get(`/api/v1/search?q=${cityName}`).expect(200);
+      expect(res.body.data.newDestinations).toEqual([
+        { id: null, placeId: cityPlaceId, name: cityName, region: 'Rajasthan, India', type: 'CITY', countryCode: 'IN' },
+      ]);
+    });
+
+    it('A guest picks it: the destination opens at once, then places fill in on each refresh', async () => {
       const res = await request(app.getHttpServer())
         .post('/api/v1/destinations/discover')
-        .set(user())
         .send({ q: cityName, placeId: cityPlaceId })
         .expect(200);
       const d = res.body.data;
       expect(d.created).toBe(true);
-      expect(d.autoFill).toEqual({ added: 6, skipped: 0, failed: 0, remaining: 0, done: true });
+      expect(d.autoFill).toEqual({ added: 0, skipped: 0, failed: 0, remaining: 0, done: false });
       newId = d.destination.id;
       expect(d.destination).toMatchObject({
         name: cityName, type: 'CITY', countryCode: 'IN', timezone: 'Asia/Kolkata', localCurrency: 'INR',
-        status: 'ACTIVE', autoAdded: true, addedByUserId: userId, reviewedAt: null,
+        status: 'ACTIVE', autoAdded: true, verified: false, placesStatus: { added: 0, done: false },
         description: `${cityName} is a city in Rajasthan.`,
       });
+      expect(d.destination.relatedPlaces).toEqual([]);
+      for (const k of ['addedByUserId', 'reviewedBy', 'autoFill', 'providerPlaceId', 'viewCount']) expect(d.destination).not.toHaveProperty(k);
+
+      const fill = await request(app.getHttpServer()).post(`/api/v1/destinations/${newId}/auto-fill`).expect(200);
+      expect(fill.body.data).toEqual({ added: 6, skipped: 0, failed: 0, remaining: 0, done: true });
+
+      const pub = await request(app.getHttpServer()).get(`/api/v1/destinations/${newId}`).expect(200);
       // 3 well-known sights first, then other sights up to 6.
-      expect(d.destination.relatedPlaces.map((p: any) => p.name).sort()).toEqual(
+      expect(pub.body.data.relatedPlaces.map((p: any) => p.name).sort()).toEqual(
         [0, 1, 2, 3, 4, 5].map((i) => `E2E Sight ${runId} ${i}`),
       );
+      expect(pub.body.data.placesStatus).toEqual({ added: 6, done: true });
+      const places = await request(app.getHttpServer()).get(`/api/v1/places?destinationId=${newId}`).expect(200);
+      expect(places.body.data.length).toBe(6);
+      expect(places.body.data[0].category).toBe('HISTORICAL_PLACE');
 
-      const pub = await request(app.getHttpServer()).get(`/api/v1/places?destinationId=${newId}`).expect(200);
-      expect(pub.body.data.length).toBe(6);
-      expect(pub.body.data[0].category).toBe('HISTORICAL_PLACE');
+      // Curated destinations: auto-fill does nothing and they count as verified.
+      const curated = await request(app.getHttpServer()).post(`/api/v1/destinations/${destinationId}/auto-fill`).expect(200);
+      expect(curated.body.data.done).toBe(true);
+      const cur = await request(app.getHttpServer()).get(`/api/v1/destinations/${destinationId}`).expect(200);
+      expect(cur.body.data).toMatchObject({ autoAdded: false, verified: true });
     });
 
-    it('Picking it again finds the same destination and adds nothing', async () => {
+    it('Picking it again finds the same destination; search now shows it as ours', async () => {
       const again = await request(app.getHttpServer())
         .post('/api/v1/destinations/discover')
         .set(user())
@@ -2042,25 +2074,31 @@ describe('RouteDeck Backend End-to-End Tests (MongoDB)', () => {
         .expect(200);
       expect(again.body.data.created).toBe(false);
       expect(again.body.data.destination.id).toBe(newId);
+      expect(again.body.data.autoFill.done).toBe(true);
       expect(again.body.data.destination.relatedPlaces.length).toBe(6);
       const look = await request(app.getHttpServer()).get(`/api/v1/destinations/lookup?q=${cityName}`).set(user()).expect(200);
       expect(look.body.data.results[0].existingId).toBe(newId);
+      const res = await request(app.getHttpServer()).get(`/api/v1/search?q=${cityName}`).expect(200);
+      expect(res.body.data.destinations.map((x: any) => x.id)).toContain(newId);
+      expect(res.body.data.newDestinations).toEqual([]);
 
       await request(app.getHttpServer())
         .post('/api/v1/destinations/discover')
-        .set(user())
         .send({ q: cityName, placeId: 'not-in-results' })
         .expect(400);
     });
 
     it('Admin sees it as auto-added, can mark it reviewed, and can hide it', async () => {
       const list = await request(app.getHttpServer()).get(`/api/v1/admin/destinations?q=${cityName}`).set(admin()).expect(200);
-      expect(list.body.data[0]).toMatchObject({ id: newId, autoAdded: true, reviewedAt: null });
+      expect(list.body.data[0]).toMatchObject({ id: newId, autoAdded: true, reviewedAt: null, addedByUserId: null, tripCount: 0 });
       expect(list.body.data[0].autoFill.added).toBe(6);
+      expect(list.body.data[0].viewCount).toBeGreaterThanOrEqual(1);
 
       await request(app.getHttpServer()).post(`/api/v1/admin/destinations/${newId}/review`).set(user()).expect(403);
       const reviewed = await request(app.getHttpServer()).post(`/api/v1/admin/destinations/${newId}/review`).set(admin()).expect(200);
       expect(reviewed.body.data.reviewedAt).toBeTruthy();
+      const pubReviewed = await request(app.getHttpServer()).get(`/api/v1/destinations/${newId}`).expect(200);
+      expect(pubReviewed.body.data.verified).toBe(true);
 
       // Hidden by admin: search no longer offers it and picking it is refused.
       await request(app.getHttpServer()).put(`/api/v1/admin/destinations/${newId}`).set(admin()).send({ status: 'INACTIVE' }).expect(200);

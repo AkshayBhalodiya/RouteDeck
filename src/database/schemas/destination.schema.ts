@@ -96,6 +96,13 @@ export class Destination {
   @Prop({ type: Object, default: null })
   autoFill: Record<string, any> | null;
 
+  /** Times app users opened it. */
+  @Prop({ type: Number, default: 0 })
+  viewCount: number;
+
+  @Prop({ type: Date, default: null })
+  lastViewedAt: Date | null;
+
   createdAt?: Date;
   updatedAt?: Date;
 }

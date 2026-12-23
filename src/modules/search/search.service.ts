@@ -8,6 +8,10 @@ import {
   DestinationDocument,
 } from '../../database/schemas/destination.schema';
 import { Place, PlaceDocument } from '../../database/schemas/place.schema';
+import { DestinationDiscoveryService } from '../destinations/destination-discovery.service';
+
+/** Fewer of our own destinations than this → also offer matches from the map. */
+const MAP_MATCHES_BELOW = 3;
 
 @Injectable()
 export class SearchService {
@@ -15,6 +19,7 @@ export class SearchService {
     @InjectModel(Destination.name)
     private readonly destinationModel: Model<DestinationDocument>,
     @InjectModel(Place.name) private readonly placeModel: Model<PlaceDocument>,
+    private readonly discovery: DestinationDiscoveryService,
   ) {}
 
   async unifiedSearch(params: {
@@ -84,10 +89,41 @@ export class SearchService {
       }));
     }
 
+    // Destinations we don't have yet, so users aren't limited to ours.
+    let newDestinations: any[] = [];
+    if (type !== 'PLACE' && page === 1 && q.length >= 3 && destinations.length < MAP_MATCHES_BELOW) {
+      newDestinations = await this.mapMatches(q, destinations.map((d) => String(d.id)));
+    }
+
     return {
       destinations,
       places,
+      newDestinations,
     };
+  }
+
+  /**
+   * Map matches as search rows. One we already have (under another spelling) comes back
+   * as a normal destination; the rest carry the placeId to pass to destinations/discover.
+   */
+  private async mapMatches(q: string, shownIds: string[]) {
+    const matches = await this.discovery.suggest(q);
+    const seen = new Set(shownIds);
+    const out: any[] = [];
+    for (const m of matches) {
+      const key = m.existingId || m.placeId;
+      if (seen.has(key)) continue;
+      seen.add(key);
+      out.push({
+        id: m.existingId,
+        placeId: m.existingId ? null : m.placeId,
+        name: m.name,
+        region: m.region,
+        type: m.type,
+        countryCode: m.countryCode,
+      });
+    }
+    return out;
   }
 
   async suggestions(q: string) {
@@ -110,6 +146,11 @@ export class SearchService {
         .exec(),
     ]);
 
+    const extra =
+      trimmed.length >= 3 && dests.length < MAP_MATCHES_BELOW
+        ? await this.mapMatches(trimmed, dests.map((d) => String(d._id)))
+        : [];
+
     return {
       suggestions: [
         ...dests.map((d) => ({
@@ -117,6 +158,14 @@ export class SearchService {
           label: d.name,
           kind: 'DESTINATION',
           countryCode: d.countryCode,
+        })),
+        // From the map. NEW_DESTINATION: id is the placeId for destinations/discover (with q).
+        ...extra.map((m) => ({
+          id: m.id || m.placeId,
+          label: m.name,
+          kind: m.id ? 'DESTINATION' : 'NEW_DESTINATION',
+          countryCode: m.countryCode,
+          region: m.region || null,
         })),
         ...places.map((p) => ({
           id: p._id,

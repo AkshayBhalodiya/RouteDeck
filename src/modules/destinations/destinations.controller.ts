@@ -73,22 +73,39 @@ export class DestinationsController {
     return this.discovery.search(query.q);
   }
 
+  // Open to guests too, limited per IP: picking a map match must not need an account.
+  @Public()
   @Post('discover')
   @HttpCode(200)
-  @Throttle({ default: { limit: 10, ttl: 3_600_000 } })
+  @Throttle({ default: { limit: 20, ttl: 3_600_000 } })
   @ResponseMessage('Destination ready')
   @ApiOperation({
-    summary: `Adds the picked lookup result as a destination (or returns the one we have) and fills it with up to ${AUTO_FILL_TARGET} well-known places. Both are live at once and tagged auto-added for admin review. If autoFill.remaining > 0, call again to add the rest`,
+    summary:
+      'Adds a map match (from search suggestions or lookup) as a destination, or returns the one we have. Returns at once without places; then call POST destinations/:id/auto-fill until autoFill.done. Live at once, tagged auto-added for admin review',
   })
-  discover(@CurrentUser('id') userId: string, @Body() dto: DiscoverDestinationDto) {
+  discover(@CurrentUser('id') userId: string | undefined, @Body() dto: DiscoverDestinationDto) {
     return this.discovery.discover(dto.q, dto.placeId, userId);
+  }
+
+  @Public()
+  @Post(':id/auto-fill')
+  @HttpCode(200)
+  @Throttle({ default: { limit: 120, ttl: 3_600_000 } })
+  @ResponseMessage('Places added')
+  @ApiOperation({
+    summary: `Adds the next few well-known places (up to ${AUTO_FILL_TARGET} in all) to a destination that search added. Each call works about 6 seconds; call again until done. Does nothing for other destinations`,
+  })
+  autoFill(@Param('id') id: string) {
+    return this.discovery.fillPublic(id);
   }
 
   @Public()
   @Get(':id')
   @ResponseMessage('Destination retrieved successfully')
   @ApiOperation({ summary: 'Get destination details and related places' })
-  getById(@Param('id') id: string): Promise<any> {
-    return this.destinationsService.getById(id);
+  async getById(@Param('id') id: string): Promise<any> {
+    const dest = await this.destinationsService.getById(id);
+    this.destinationsService.countView(id).catch(() => undefined);
+    return dest;
   }
 }
