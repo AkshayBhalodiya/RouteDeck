@@ -22,6 +22,7 @@ import {
   ValidateNested,
 } from 'class-validator';
 import { PaginationQueryDto } from '../../../common/dto/pagination.dto';
+import { SeasonDto, TimeRangeDto } from '../../../common/dto/best-time.dto';
 import {
   PlaceCategory,
   PlaceFacility,
@@ -325,26 +326,40 @@ export class VisitDurationDto {
   maxMinutes?: number;
 }
 
-export class BestTimeToVisitDto {
+export class BestTimeToVisitDto extends SeasonDto {
   @ApiPropertyOptional({ enum: TimeOfDay, isArray: true })
   @IsOptional()
   @IsArray()
   @IsEnum(TimeOfDay, { each: true })
   timeOfDay?: TimeOfDay[];
 
-  @ApiPropertyOptional({ example: [10, 11, 12, 1, 2, 3] })
+  @ApiPropertyOptional({ type: [TimeRangeDto], description: 'Busiest hours (local time): most crowds' })
   @IsOptional()
   @IsArray()
-  @IsInt({ each: true })
-  @Min(1, { each: true })
-  @Max(12, { each: true })
-  months?: number[];
+  @ArrayMaxSize(6)
+  @ValidateNested({ each: true })
+  @Type(() => TimeRangeDto)
+  busyHours?: TimeRangeDto[];
 
-  @ApiPropertyOptional({ example: 'Sunset views' })
+  @ApiPropertyOptional({ type: [TimeRangeDto], description: 'Quietest hours (local time): fewest crowds' })
+  @IsOptional()
+  @IsArray()
+  @ArrayMaxSize(6)
+  @ValidateNested({ each: true })
+  @Type(() => TimeRangeDto)
+  quietHours?: TimeRangeDto[];
+
+  @ApiPropertyOptional({ enum: WeekDay, isArray: true, description: 'Most crowded days' })
+  @IsOptional()
+  @IsArray()
+  @IsEnum(WeekDay, { each: true })
+  busyDays?: WeekDay[];
+
+  @ApiPropertyOptional({ example: 'Tour groups arrive around 11:00' })
   @IsOptional()
   @IsString()
-  @MaxLength(500)
-  note?: string;
+  @MaxLength(300)
+  crowdNote?: string;
 }
 
 export class ContactInfoDto {

@@ -10,7 +10,10 @@ import {
   Length,
   Max,
   Min,
+  ValidateNested,
 } from 'class-validator';
+import { Type } from 'class-transformer';
+import { SeasonDto } from '../../../common/dto/best-time.dto';
 import { DestinationType, EntityStatus } from '../../../common/enums';
 import { PaginationQueryDto } from '../../../common/dto/pagination.dto';
 
@@ -93,6 +96,16 @@ export class CreateDestinationDto {
   @IsArray()
   @IsString({ each: true })
   images?: string[];
+
+  @ApiPropertyOptional({
+    type: SeasonDto,
+    nullable: true,
+    description: 'When to go: best months, busiest (peak) months, months to avoid and why. null clears it.',
+  })
+  @IsOptional()
+  @ValidateNested()
+  @Type(() => SeasonDto)
+  bestTimeToVisit?: SeasonDto | null;
 
   @ApiPropertyOptional({ example: 95 })
   @IsOptional()

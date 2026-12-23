@@ -52,6 +52,10 @@ export class Destination {
   @Prop({ type: [String], default: [] })
   images: string[];
 
+  /** { months, peakMonths, avoidMonths, avoidReason, note } (months 1-12) */
+  @Prop({ type: Object, default: null })
+  bestTimeToVisit: Record<string, any> | null;
+
   @Prop({ type: Number, default: 0, index: true })
   popularityScore: number;
 

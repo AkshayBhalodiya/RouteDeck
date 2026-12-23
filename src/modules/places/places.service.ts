@@ -1,3 +1,4 @@
+import { cleanMonths, seasonErrors } from '../../common/dto/best-time.dto';
 import {
   ConflictException,
   Injectable,
@@ -407,11 +408,19 @@ export class PlacesService {
       set.openingHours = hours;
     }
 
-    if (set.bestTimeToVisit?.months) {
-      set.bestTimeToVisit = {
-        ...set.bestTimeToVisit,
-        months: [...new Set<number>(set.bestTimeToVisit.months)],
-      };
+    if (set.bestTimeToVisit) {
+      const b = { ...set.bestTimeToVisit };
+      for (const k of ['months', 'peakMonths', 'avoidMonths']) b[k] = cleanMonths(b[k]);
+      if (b.busyDays) b.busyDays = [...new Set(b.busyDays)];
+      errors.push(...seasonErrors(b, 'bestTimeToVisit'));
+      for (const k of ['busyHours', 'quietHours']) {
+        (b[k] || []).forEach((r: { from: string; to: string }, i: number) => {
+          if (r.from >= r.to) errors.push({ field: `bestTimeToVisit.${k}.${i}.to`, message: `${k}: ${r.from}-${r.to} must end after it starts` });
+        });
+        if (b[k]) b[k] = [...b[k]].map((r: any) => ({ from: r.from, to: r.to })).sort((x: any, y: any) => x.from.localeCompare(y.from));
+      }
+      Object.keys(b).forEach((k) => (b[k] === undefined || (Array.isArray(b[k]) && !b[k].length)) && delete b[k]);
+      set.bestTimeToVisit = b;
     }
     for (const key of ['tags', 'facilities']) {
       if (set[key]) set[key] = [...new Set(set[key])];

@@ -1,3 +1,5 @@
+import { cleanMonths, seasonErrors, SeasonDto } from '../../common/dto/best-time.dto';
+import { fieldErrors } from '../../common/utils/validation.util';
 import {
   ConflictException,
   Injectable,
@@ -137,6 +139,7 @@ export class DestinationsService {
 
     const created = await this.destinationModel.create({
       ...dto,
+      bestTimeToVisit: cleanSeason(dto.bestTimeToVisit),
       slug: dto.slug.toLowerCase(),
       countryCode: dto.countryCode.toUpperCase(),
       localCurrency: dto.localCurrency.toUpperCase(),
@@ -150,6 +153,7 @@ export class DestinationsService {
     if (update.countryCode) update.countryCode = update.countryCode.toUpperCase();
     if (update.localCurrency)
       update.localCurrency = update.localCurrency.toUpperCase();
+    if ('bestTimeToVisit' in update) update.bestTimeToVisit = cleanSeason(update.bestTimeToVisit);
 
     const updated = await this.destinationModel
       .findByIdAndUpdate(id, update, { new: true })
@@ -184,4 +188,21 @@ export class DestinationsService {
     await this.destinationModel.deleteOne({ _id: id });
     return { id, deleted: true };
   }
+}
+
+/** Sorted months, empty parts dropped; null when nothing is left. Throws on a best month that is also a month to avoid. */
+export function cleanSeason(input: SeasonDto | null | undefined): Record<string, any> | null {
+  if (!input) return null;
+  const out: Record<string, any> = {};
+  for (const k of ['months', 'peakMonths', 'avoidMonths'] as const) {
+    const list = cleanMonths(input[k]);
+    if (list?.length) out[k] = list;
+  }
+  for (const k of ['avoidReason', 'note'] as const) {
+    const text = input[k]?.trim();
+    if (text) out[k] = text;
+  }
+  const errors = seasonErrors(out, 'bestTimeToVisit');
+  if (errors.length) throw fieldErrors(errors);
+  return Object.keys(out).length ? out : null;
 }

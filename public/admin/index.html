@@ -455,6 +455,14 @@
         </div>
         <div class="form-group"><label for="dest-image">Image URL</label><input id="dest-image" /></div>
         <div class="form-group"><label for="dest-desc">Description</label><textarea id="dest-desc" rows="2"></textarea></div>
+        <fieldset class="dest-season">
+          <legend>When to go</legend>
+          <div class="form-group"><label>Best months</label><div class="pe-chips" id="dest-best-months" data-months="months"></div></div>
+          <div class="form-group"><label>Peak season (most crowded, highest prices)</label><div class="pe-chips" id="dest-peak-months" data-months="peakMonths"></div></div>
+          <div class="form-group"><label>Months to avoid</label><div class="pe-chips" id="dest-avoid-months" data-months="avoidMonths"></div></div>
+          <div class="form-group"><label for="dest-avoid-reason">Why avoid them</label><input id="dest-avoid-reason" maxlength="300" placeholder="e.g. Very hot, often above 42°C" /></div>
+          <div class="form-group"><label for="dest-season-note">Season note</label><input id="dest-season-note" maxlength="500" placeholder="e.g. Lakes are full after the monsoon, Sept–Oct" /></div>
+        </fieldset>
         <div class="form-row">
           <div class="form-group"><label for="dest-featured">Featured</label><select id="dest-featured"><option value="true">Yes</option><option value="false">No</option></select></div>
           <div class="form-group"><label for="dest-status">Status</label><select id="dest-status"><option value="ACTIVE">ACTIVE</option><option value="INACTIVE">INACTIVE</option></select></div>

@@ -891,7 +891,41 @@ function openDestinationModal(dest = null) {
   $('dest-desc').value = dest?.description || '';
   $('dest-featured').value = String(Boolean(dest?.featured));
   $('dest-status').value = dest?.status || 'ACTIVE';
+  const season = dest?.bestTimeToVisit || {};
+  document.querySelectorAll('#destination-form [data-months]').forEach((box) => {
+    const picked = season[box.dataset.months] || [];
+    box.innerHTML = MONTHS_SHORT.map((label, i) => {
+      const m = i + 1;
+      const on = picked.includes(m);
+      return `<label class="pe-chip ${on ? 'on' : ''}"><input type="checkbox" value="${m}" ${on ? 'checked' : ''} />${label}</label>`;
+    }).join('');
+  });
+  $('dest-avoid-reason').value = season.avoidReason || '';
+  $('dest-season-note').value = season.note || '';
   $('destination-modal').classList.remove('hidden');
+}
+
+const MONTHS_SHORT = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+
+document.querySelectorAll('#destination-form [data-months]').forEach((box) => {
+  box.addEventListener('change', (e) => {
+    const chip = e.target.closest('.pe-chip');
+    if (chip) chip.classList.toggle('on', e.target.checked);
+  });
+});
+
+/** The "When to go" fields as the API's bestTimeToVisit, or null when empty. */
+function readDestinationSeason() {
+  const out = {};
+  document.querySelectorAll('#destination-form [data-months]').forEach((box) => {
+    const list = [...box.querySelectorAll('input:checked')].map((i) => Number(i.value));
+    if (list.length) out[box.dataset.months] = list;
+  });
+  const reason = $('dest-avoid-reason').value.trim();
+  const note = $('dest-season-note').value.trim();
+  if (reason) out.avoidReason = reason;
+  if (note) out.note = note;
+  return Object.keys(out).length ? out : null;
 }
 
 async function openTripModal(trip = null) {
@@ -1031,6 +1065,7 @@ $('destination-form').addEventListener('submit', async (e) => {
     description: $('dest-desc').value.trim(),
     featured: $('dest-featured').value === 'true',
     status: $('dest-status').value,
+    bestTimeToVisit: readDestinationSeason(),
   };
   try {
     if (id) {
