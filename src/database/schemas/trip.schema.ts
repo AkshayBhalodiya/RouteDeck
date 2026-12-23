@@ -4,6 +4,20 @@ import { TripStatus } from '../../common/enums';
 import { generateUuid } from '../../common/utils/crypto.util';
 import { baseSchemaOptions } from './schema-options';
 
+export interface TravelTicket {
+  mode: string;
+  /** HH:mm, local time at the destination. */
+  time: string;
+  reference?: string;
+}
+
+export interface TripTravel {
+  /** HH:mm: when the traveller is ready to start on day 1 (used when no arrival ticket). */
+  startTime?: string;
+  arrival?: TravelTicket;
+  departure?: TravelTicket;
+}
+
 export type TripDocument = Trip & Document<string>;
 
 @Schema({ ...baseSchemaOptions, collection: 'trips' })
@@ -45,6 +59,10 @@ export class Trip {
     index: true,
   })
   status: TripStatus;
+
+  /** Start time on day 1 and booked arrival / departure tickets, for the planner. */
+  @Prop({ type: Object, default: undefined })
+  travel?: TripTravel;
 
   @Prop({ type: Date, default: null, index: true })
   deletedAt: Date | null;

@@ -11,6 +11,8 @@ import { ItineraryService } from '../itinerary/itinerary.service';
 import { TripAccessService } from '../trips/trip-access.service';
 import { TripsService } from '../trips/trips.service';
 import { PlannerPlace, PlanResult, planItinerary } from './auto-planner';
+import { cleanTravel } from '../trips/trip-travel';
+import { TripTravel } from '../../database/schemas/trip.schema';
 import { AutoPlanDto, PlanPreferencesDto, PlanTripDto } from './dto/planner.dto';
 
 /** Longest trip the planner fills. */
@@ -53,7 +55,8 @@ export class PlannerService {
 
     const adults = dto.adults ?? dto.travelersCount ?? 1;
     const children = dto.children ?? 0;
-    const plan = await this.plan(userId, destination, dates, { ...dto, adults, children }, dto.budget?.currency);
+    const travel = cleanTravel(dto.travel);
+    const plan = await this.plan(userId, destination, dates, { ...dto, adults, children }, travel, dto.budget?.currency);
 
     const trip = await this.trips.create(userId, {
       name: dto.name?.trim() || `${destination.name} trip`,
@@ -62,6 +65,7 @@ export class PlannerService {
       endDate: dates[dates.length - 1],
       budget: dto.budget,
       travelersCount: adults + children,
+      travel: dto.travel,
     });
     await this.write(trip.id, plan);
     return { trip, itinerary: await this.itinerary.getItinerary(userId, trip.id), plan: plan.summary };
@@ -82,8 +86,15 @@ export class PlannerService {
     if (!destination) throw new NotFoundException('Destination not found');
 
     const adults = dto.adults ?? Math.max(1, (trip.travelersCount || 1) - (dto.children ?? 0));
-    const plan = await this.plan(userId, destination, dates, { ...dto, adults, children: dto.children ?? 0 }, trip.budgetCurrency);
+    // New travel details replace the saved ones; otherwise plan around what the trip has.
+    const travel = dto.travel !== undefined ? cleanTravel(dto.travel) : trip.travel;
+    const plan = await this.plan(userId, destination, dates, { ...dto, adults, children: dto.children ?? 0 }, travel, trip.budgetCurrency);
 
+    if (dto.travel !== undefined) {
+      trip.travel = travel;
+      trip.markModified('travel');
+      await trip.save();
+    }
     await this.itemModel.deleteMany({ tripId }).exec();
     await this.dayModel.deleteMany({ tripId }).exec();
     await this.write(tripId, plan);
@@ -95,6 +106,7 @@ export class PlannerService {
     destination: DestinationDocument,
     dates: string[],
     prefs: PlanPreferencesDto & { adults: number; children: number },
+    travel: TripTravel | undefined,
     budgetCurrency?: string,
   ): Promise<PlanResult> {
     const [places, saved] = await Promise.all([
@@ -115,6 +127,7 @@ export class PlannerService {
       currency: (destination.localCurrency || budgetCurrency || 'USD').toUpperCase(),
       base: { latitude: destination.latitude, longitude: destination.longitude },
       places: places.map((p) => toPlannerPlace(p)),
+      travel,
     });
   }
 
