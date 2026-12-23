@@ -1,13 +1,22 @@
-import { Controller, Get, Param, Query } from '@nestjs/common';
+import { Body, Controller, Get, HttpCode, Param, Post, Query } from '@nestjs/common';
+import { Throttle } from '@nestjs/throttler';
 import { ApiOperation, ApiQuery, ApiTags } from '@nestjs/swagger';
-import { Public, ResponseMessage } from '../../common/decorators';
+import { CurrentUser, Public, ResponseMessage } from '../../common/decorators';
+import { AUTO_FILL_TARGET, DestinationDiscoveryService } from './destination-discovery.service';
 import { DestinationsService } from './destinations.service';
-import { ListDestinationsQueryDto } from './dto/destinations.dto';
+import {
+  DiscoverDestinationDto,
+  ListDestinationsQueryDto,
+  LookupDestinationsQueryDto,
+} from './dto/destinations.dto';
 
 @ApiTags('Destinations')
 @Controller('destinations')
 export class DestinationsController {
-  constructor(private readonly destinationsService: DestinationsService) {}
+  constructor(
+    private readonly destinationsService: DestinationsService,
+    private readonly discovery: DestinationDiscoveryService,
+  ) {}
 
   @Public()
   @Get()
@@ -50,6 +59,29 @@ export class DestinationsController {
       Math.max(1, parseInt(page, 10) || 1),
       Math.min(100, Math.max(1, parseInt(limit, 10) || 20)),
     );
+  }
+
+  // Signed-in users only, with an hourly limit: each call can use Geoapify credits.
+  @Get('lookup')
+  @Throttle({ default: { limit: 30, ttl: 3_600_000 } })
+  @ResponseMessage('Destination matches')
+  @ApiOperation({
+    summary:
+      'When search finds no destination: towns, cities, regions and countries on the map that match. Each says if we already have it (existingId). Nothing is saved',
+  })
+  lookup(@Query() query: LookupDestinationsQueryDto) {
+    return this.discovery.search(query.q);
+  }
+
+  @Post('discover')
+  @HttpCode(200)
+  @Throttle({ default: { limit: 10, ttl: 3_600_000 } })
+  @ResponseMessage('Destination ready')
+  @ApiOperation({
+    summary: `Adds the picked lookup result as a destination (or returns the one we have) and fills it with up to ${AUTO_FILL_TARGET} well-known places. Both are live at once and tagged auto-added for admin review. If autoFill.remaining > 0, call again to add the rest`,
+  })
+  discover(@CurrentUser('id') userId: string, @Body() dto: DiscoverDestinationDto) {
+    return this.discovery.discover(dto.q, dto.placeId, userId);
   }
 
   @Public()

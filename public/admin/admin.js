@@ -178,24 +178,31 @@ async function loadDashboard() {
 
 function renderDestinations() {
   const q = ($('filter-destinations')?.value || '').toLowerCase();
+  const show = $('filter-destinations-source')?.value || '';
   const rows = destinationsCache.filter(
     (d) =>
-      d.name.toLowerCase().includes(q) ||
-      d.countryCode.toLowerCase().includes(q) ||
-      d.slug.toLowerCase().includes(q),
+      (d.name.toLowerCase().includes(q) ||
+        d.countryCode.toLowerCase().includes(q) ||
+        d.slug.toLowerCase().includes(q)) &&
+      (show !== 'auto' || d.autoAdded) &&
+      (show !== 'review' || (d.autoAdded && !d.reviewedAt)),
   );
+  const toReview = destinationsCache.filter((d) => d.autoAdded && !d.reviewedAt).length;
+  const reviewOpt = document.querySelector('#filter-destinations-source option[value="review"]');
+  if (reviewOpt) reviewOpt.textContent = `Auto-added, to review (${toReview})`;
   $('destinations-body').innerHTML = rows.length
     ? rows
         .map(
           (d) => `
       <tr>
-        <td><strong>${escapeHtml(d.name)}</strong><br/><small style="color:var(--muted)">${escapeHtml(d.slug)}</small></td>
+        <td><strong>${escapeHtml(d.name)}</strong>${autoAddedBadge(d)}<br/><small style="color:var(--muted)">${escapeHtml(d.slug)}</small>${autoFillNote(d)}</td>
         <td>${escapeHtml(d.type)}</td>
         <td>${escapeHtml(d.countryCode)}</td>
         <td>${escapeHtml(d.localCurrency)}</td>
         <td>${d.featured ? '<span class="badge badge-info">Featured</span>' : '-'}</td>
         <td><span class="badge ${d.status === 'ACTIVE' ? 'badge-success' : 'badge-warning'}">${escapeHtml(d.status)}</span></td>
         <td class="actions-cell">
+          ${d.autoAdded && !d.reviewedAt ? `<button class="btn btn-secondary btn-sm" data-review-dest="${escapeHtml(d.id)}" title="You checked the details and places">Mark reviewed</button>` : ''}
           <button class="btn btn-primary btn-sm" data-add-places="${escapeHtml(d.id)}">Add places</button>
           <button class="btn btn-secondary btn-sm" data-edit-dest="${escapeHtml(d.id)}">Edit</button>
           <button class="btn btn-danger btn-sm" data-del-dest="${escapeHtml(d.id)}">Delete</button>
@@ -204,6 +211,23 @@ function renderDestinations() {
         )
         .join('')
     : '<tr><td colspan="7" class="empty-state">No destinations found.</td></tr>';
+}
+
+/** Destinations added by app search, not by the team. */
+function autoAddedBadge(d) {
+  if (!d.autoAdded) return '';
+  return d.reviewedAt
+    ? ' <span class="badge badge-info" title="Added by app search, reviewed">Auto-added</span>'
+    : ' <span class="badge badge-warning" title="Added by app search. Users can already see it and its places. Check them, then press Mark reviewed.">Auto-added, to review</span>';
+}
+
+function autoFillNote(d) {
+  const f = d.autoFill;
+  if (!d.autoAdded || !f) return '';
+  const parts = [`${f.added || 0} places added`];
+  if (f.failed) parts.push(`${f.failed} failed`);
+  if (f.pending?.length) parts.push(`${f.pending.length} still to add`);
+  return `<br/><small style="color:var(--muted)">${escapeHtml(parts.join(', '))}</small>`;
 }
 
 async function loadDestinations() {
@@ -1008,6 +1032,7 @@ $('theme-toggle-btn').addEventListener('click', () => {
   applyTheme(current === 'dark' ? 'light' : 'dark');
 });
 $('filter-destinations').addEventListener('input', renderDestinations);
+$('filter-destinations-source').addEventListener('change', renderDestinations);
 $('filter-places').addEventListener('input', onPlacesFilterChange);
 $('filter-places-state').addEventListener('change', onPlacesFilterChange);
 let auditSearchTimer = null;
@@ -1429,6 +1454,11 @@ document.addEventListener('click', async (e) => {
   const ds = e.target.dataset;
   try {
     if (ds.addPlaces) openQuickAdd(ds.addPlaces);
+    if (ds.reviewDest) {
+      await api(`/admin/destinations/${ds.reviewDest}/review`, { method: 'POST' });
+      showToast('Marked as reviewed');
+      loadDestinations();
+    }
     if (ds.editDest) {
       const dest = destinationsCache.find((d) => d.id === ds.editDest);
       if (dest) openDestinationModal(dest);

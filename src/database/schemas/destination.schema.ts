@@ -70,6 +70,32 @@ export class Destination {
   })
   status: EntityStatus;
 
+  /** Added by itself when an app user searched for it (not by the team). */
+  @Prop({ type: Boolean, default: false, index: true })
+  autoAdded: boolean;
+
+  /** The app user whose search added it. */
+  @Prop({ type: String, default: null })
+  addedByUserId: string | null;
+
+  /** Geoapify place id of the destination, to avoid adding it twice. */
+  @Prop({ type: String, default: null, index: true })
+  providerPlaceId: string | null;
+
+  /** When an admin checked an auto-added destination. Null = still to review. */
+  @Prop({ type: Date, default: null })
+  reviewedAt: Date | null;
+
+  @Prop({ type: String, default: null })
+  reviewedBy: string | null;
+
+  /**
+   * Filling an auto-added destination with places: Geoapify ids still to add and counts.
+   * { pending: string[], added, skipped, failed, startedAt, finishedAt }
+   */
+  @Prop({ type: Object, default: null })
+  autoFill: Record<string, any> | null;
+
   createdAt?: Date;
   updatedAt?: Date;
 }

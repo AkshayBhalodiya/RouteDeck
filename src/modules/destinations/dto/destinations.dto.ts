@@ -124,3 +124,23 @@ export class CreateDestinationDto {
 }
 
 export class UpdateDestinationDto extends PartialType(CreateDestinationDto) {}
+
+export class LookupDestinationsQueryDto {
+  @ApiProperty({ example: 'Jaisalmer', description: 'What the user typed in search' })
+  @IsString()
+  @Length(2, 100)
+  q: string;
+}
+
+export class DiscoverDestinationDto {
+  @ApiProperty({ example: 'Jaisalmer', description: 'The same text that was sent to destinations/lookup' })
+  @IsString()
+  @Length(2, 100)
+  q: string;
+
+  @ApiProperty({ description: 'placeId of the lookup result the user picked' })
+  @IsString()
+  @IsNotEmpty()
+  @Length(1, 300)
+  placeId: string;
+}

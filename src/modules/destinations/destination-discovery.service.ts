@@ -1,0 +1,282 @@
+import { BadRequestException, Injectable, Logger, NotFoundException } from '@nestjs/common';
+import { InjectModel } from '@nestjs/mongoose';
+import { Model } from 'mongoose';
+import { EntityStatus, PlacePublishState } from '../../common/enums';
+import { currencyForCountry } from '../../common/utils/country-currency';
+import { escapeRegex } from '../../common/utils/validation.util';
+import { Destination, DestinationDocument } from '../../database/schemas/destination.schema';
+import {
+  DestinationCandidate,
+  NearbySuggestion,
+  PLACE_LOOKUP_ATTRIBUTION,
+  PlaceLookupService,
+} from '../../integrations/place-lookup/place-lookup.service';
+import { findExisting, QuickAddPlacesService } from '../admin/quick-add-places.service';
+import { DestinationsService } from './destinations.service';
+
+/** How many places an auto-added destination gets. */
+export const AUTO_FILL_TARGET = 12;
+/** Fewer well-known sights than this → top up with other sights nearby. */
+const AUTO_FILL_MIN = 6;
+/** Stop starting new places after this long, so the request ends in time; the next call goes on. */
+const FILL_BUDGET_MS = 7_000;
+const FILL_PARALLEL = 4;
+/** Two destinations with the same name this close are the same one. */
+const SAME_DESTINATION_KM = 30;
+
+export interface AutoFillStatus {
+  added: number;
+  skipped: number;
+  failed: number;
+  remaining: number;
+  done: boolean;
+}
+
+/**
+ * Destinations the app adds by itself: when a user searches for a destination we
+ * don't have, the app shows matches from the map (Geoapify), and the one the user
+ * picks is created right away and filled with well-known sights (Geoapify +
+ * Wikipedia). Both go live at once; admin sees them tagged "Auto-added" to review.
+ */
+@Injectable()
+export class DestinationDiscoveryService {
+  private readonly logger = new Logger(DestinationDiscoveryService.name);
+
+  constructor(
+    @InjectModel(Destination.name) private readonly destinationModel: Model<DestinationDocument>,
+    private readonly lookup: PlaceLookupService,
+    private readonly quickAdd: QuickAddPlacesService,
+    private readonly destinations: DestinationsService,
+  ) {}
+
+  /** Map matches for what the user typed, each saying whether we already have it. Nothing is saved. */
+  async search(q: string) {
+    const candidates = await this.lookup.searchDestinations(q);
+    const results = await Promise.all(
+      candidates.map(async (c) => {
+        const existing = await this.findExistingDestination(c);
+        return {
+          ...c,
+          existingId: existing ? String(existing._id) : null,
+          available: !existing || existing.status === EntityStatus.ACTIVE,
+        };
+      }),
+    );
+    return { results: results.filter((r) => r.available), attribution: PLACE_LOOKUP_ATTRIBUTION };
+  }
+
+  /**
+   * Adds the picked match as a destination (or finds the one we have) and fills it
+   * with places. Safe to call again: it goes on filling where the last call stopped.
+   */
+  async discover(q: string, placeId: string, userId: string) {
+    const candidates = await this.lookup.searchDestinations(q);
+    const c = candidates.find((x) => x.placeId === placeId);
+    if (!c) throw new BadRequestException('That result is no longer in the search. Search again and pick it.');
+
+    let dest: any = await this.findExistingDestination(c);
+    let created = false;
+    if (dest && dest.status !== EntityStatus.ACTIVE) {
+      throw new NotFoundException('This destination is not available');
+    }
+    if (!dest) {
+      dest = await this.createFrom(c, userId);
+      created = true;
+    }
+
+    let autoFill: AutoFillStatus | null = null;
+    if (dest.autoAdded) autoFill = await this.fill(String(dest._id));
+
+    return {
+      created,
+      destination: await this.destinations.getById(String(dest._id)),
+      autoFill,
+    };
+  }
+
+  // ==================== CREATE ====================
+
+  private async createFrom(c: DestinationCandidate, userId: string) {
+    const summary = await this.lookup.destinationSummary(c.name, c.latitude, c.longitude);
+    const doc = {
+      name: c.name,
+      slug: await this.freeSlug(c),
+      type: c.type,
+      countryCode: c.countryCode,
+      description: summary?.description || '',
+      latitude: c.latitude,
+      longitude: c.longitude,
+      timezone: c.timezone || 'UTC',
+      localCurrency: currencyForCountry(c.countryCode),
+      status: EntityStatus.ACTIVE,
+      autoAdded: true,
+      addedByUserId: userId,
+      providerPlaceId: c.placeId,
+    };
+    try {
+      const createdDoc = await this.destinationModel.create(doc);
+      this.logger.log(`Auto-added destination ${c.name} (${c.countryCode}) from an app search`);
+      return createdDoc.toObject({ transform: false } as any);
+    } catch (err: any) {
+      // Two users picked it at the same moment: use the one that won.
+      if (err?.code === 11000) {
+        const again = await this.findExistingDestination(c);
+        if (again) return again;
+      }
+      throw err;
+    }
+  }
+
+  private async freeSlug(c: DestinationCandidate) {
+    const base = slugify(c.name).slice(0, 80) || 'destination';
+    const region = slugify(c.region.split(',')[0] || '');
+    const country = c.countryCode.toLowerCase();
+    const tries = [base, region && `${base}-${region}`, `${base}-${country}`].filter(Boolean) as string[];
+    for (let i = 2; i < 30; i++) tries.push(`${base}-${country}-${i}`);
+    for (const slug of tries) {
+      if (!(await this.destinationModel.exists({ slug }))) return slug;
+    }
+    return `${base}-${Date.now().toString(36)}`;
+  }
+
+  /** A destination we already have (any status) that is the same as the match. */
+  async findExistingDestination(c: DestinationCandidate): Promise<any | null> {
+    const docs: any[] = await this.destinationModel
+      .find({
+        $or: [
+          { providerPlaceId: c.placeId },
+          { name: { $regex: `^${escapeRegex(c.name)}$`, $options: 'i' } },
+          { slug: slugify(c.name) },
+        ],
+      })
+      .select('name slug type status countryCode latitude longitude providerPlaceId autoAdded')
+      .lean()
+      .exec();
+    return (
+      docs.find((d) => d.providerPlaceId === c.placeId) ||
+      docs.find((d) => isSameDestination(d, c)) ||
+      null
+    );
+  }
+
+  // ==================== FILL WITH PLACES ====================
+
+  /** Picks the places once, then adds them a few at a time until the time budget runs out. */
+  async fill(destinationId: string): Promise<AutoFillStatus> {
+    const started = Date.now();
+    let dest: any = await this.destinationModel.findById(destinationId).lean().exec();
+    if (!dest) throw new NotFoundException('Destination not found');
+
+    if (!dest.autoFill) {
+      // Claim the start so two calls don't both pick places.
+      const claimed = await this.destinationModel
+        .findOneAndUpdate(
+          { _id: destinationId, autoFill: null },
+          { $set: { autoFill: { pending: [], added: 0, skipped: 0, failed: 0, startedAt: new Date(), finishedAt: null } } },
+          { new: true },
+        )
+        .lean()
+        .exec();
+      if (claimed) {
+        let picked: string[] = [];
+        try {
+          const existing = await this.quickAdd.existingPlaces(destinationId);
+          const nearby = await this.lookup.nearby(dest, 'sights');
+          picked = pickPlaces(nearby.filter((s) => !findExisting(s, existing)));
+        } catch (err) {
+          this.logger.warn(`Could not find places for ${dest.name}: ${(err as Error).message}`);
+        }
+        await this.destinationModel.updateOne(
+          { _id: destinationId },
+          picked.length
+            ? { $set: { 'autoFill.pending': picked } }
+            : { $set: { 'autoFill.finishedAt': new Date() } },
+        );
+      }
+      dest = await this.destinationModel.findById(destinationId).lean().exec();
+    }
+
+    if (dest.autoFill?.pending?.length) {
+      const existing = await this.quickAdd.existingPlaces(destinationId);
+      const worker = async () => {
+        while (Date.now() - started < FILL_BUDGET_MS) {
+          // Take the next place off the list; another request may be taking them too.
+          const before: any = await this.destinationModel
+            .findOneAndUpdate(
+              { _id: destinationId, 'autoFill.pending.0': { $exists: true } },
+              { $pop: { 'autoFill.pending': -1 } },
+            )
+            .select('autoFill.pending')
+            .lean()
+            .exec();
+          const placeId = before?.autoFill?.pending?.[0];
+          if (!placeId) return;
+          const r = await this.quickAdd.addOne(dest, placeId, existing, undefined, PlacePublishState.PUBLISHED);
+          await this.destinationModel.updateOne({ _id: destinationId }, { $inc: { [`autoFill.${r.status}`]: 1 } });
+          if (r.status === 'failed') this.logger.warn(`Auto-fill of ${dest.name}: ${placeId} failed: ${r.reason}`);
+        }
+      };
+      await Promise.all(Array.from({ length: FILL_PARALLEL }, worker));
+      await this.destinationModel.updateOne(
+        { _id: destinationId, 'autoFill.pending': { $size: 0 }, 'autoFill.finishedAt': null },
+        { $set: { 'autoFill.finishedAt': new Date() } },
+      );
+    }
+
+    const after: any = await this.destinationModel.findById(destinationId).select('autoFill').lean().exec();
+    return fillStatus(after?.autoFill);
+  }
+
+  /** Admin: mark an auto-added destination as checked. */
+  async markReviewed(destinationId: string, adminId: string) {
+    const updated = await this.destinationModel
+      .findByIdAndUpdate(destinationId, { $set: { reviewedAt: new Date(), reviewedBy: adminId } }, { new: true })
+      .exec();
+    if (!updated) throw new NotFoundException('Destination not found');
+    return updated.toJSON();
+  }
+}
+
+/** Well-known sights first (the list comes sorted that way); others only to reach a minimum. */
+export function pickPlaces(suggestions: NearbySuggestion[], target = AUTO_FILL_TARGET, min = AUTO_FILL_MIN): string[] {
+  const known = suggestions.filter((s) => s.wellKnown).slice(0, target);
+  const others = suggestions.filter((s) => !s.wellKnown).slice(0, Math.max(0, min - known.length));
+  return [...known, ...others].map((s) => s.placeId);
+}
+
+export function fillStatus(f: any): AutoFillStatus {
+  return {
+    added: f?.added || 0,
+    skipped: f?.skipped || 0,
+    failed: f?.failed || 0,
+    remaining: f?.pending?.length || 0,
+    done: !!f?.finishedAt,
+  };
+}
+
+export function isSameDestination(
+  d: { name: string; countryCode?: string; latitude?: number; longitude?: number },
+  c: Pick<DestinationCandidate, 'name' | 'countryCode' | 'latitude' | 'longitude' | 'type'>,
+) {
+  if (slugify(d.name) !== slugify(c.name)) return false;
+  if (d.countryCode && d.countryCode !== c.countryCode) return false;
+  if (c.type === 'COUNTRY') return true;
+  if (typeof d.latitude !== 'number' || typeof d.longitude !== 'number') return false;
+  return km(d.latitude, d.longitude, c.latitude, c.longitude) <= SAME_DESTINATION_KM;
+}
+
+function km(lat1: number, lon1: number, lat2: number, lon2: number) {
+  const r = (x: number) => (x * Math.PI) / 180;
+  const a = Math.sin(r(lat2 - lat1) / 2) ** 2 + Math.cos(r(lat1)) * Math.cos(r(lat2)) * Math.sin(r(lon2 - lon1) / 2) ** 2;
+  return 6371 * 2 * Math.asin(Math.sqrt(a));
+}
+
+function slugify(text: string) {
+  return String(text || '')
+    .toLowerCase()
+    .normalize('NFKD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .trim()
+    .replace(/[^a-z0-9]+/g, '-')
+    .replace(/^-+|-+$/g, '');
+}
