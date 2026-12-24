@@ -1,5 +1,6 @@
 import { parseOsmOpeningHours } from './osm-opening-hours';
-import { bestTitle, mapCategory, stripHtml } from './place-lookup.service';
+import { normalizeMedia, preferOwnPhotos } from '../../database/schemas/place-normalize';
+import { bestTitle, commonsFileName, mapCategory, stripHtml, WIKI_PHOTO_WIDTH } from './place-lookup.service';
 
 describe('parseOsmOpeningHours', () => {
   it('reads simple weekly rules', () => {
@@ -53,5 +54,37 @@ describe('place lookup helpers', () => {
 
   it('strips HTML from Commons credits', () => {
     expect(stripHtml('<a href="//x">Jane &amp; Co</a>\n')).toBe('Jane & Co');
+  });
+});
+
+describe('Wikimedia Commons photos', () => {
+  it('reads the file name from full-size and thumbnail Commons links only', () => {
+    expect(commonsFileName('https://upload.wikimedia.org/wikipedia/commons/a/ab/City_Palace%2C_Udaipur.jpg')).toBe('City Palace, Udaipur.jpg');
+    expect(
+      commonsFileName('https://upload.wikimedia.org/wikipedia/commons/thumb/a/ab/Lake_Pichola.jpg/1280px-Lake_Pichola.jpg'),
+    ).toBe('Lake Pichola.jpg');
+    expect(commonsFileName('https://upload.wikimedia.org/wikipedia/en/a/ab/Poster.jpg')).toBeNull();
+    expect(commonsFileName('https://cdn.example.com/a/ab/x.jpg')).toBeNull();
+    expect(commonsFileName('')).toBeNull();
+  });
+
+  it('asks for a standard thumbnail width', () => {
+    expect([250, 330, 500, 960, 1280, 1920]).toContain(WIKI_PHOTO_WIDTH);
+  });
+});
+
+describe('own photos replace Wikipedia photos', () => {
+  const wiki = { url: 'https://upload.wikimedia.org/w.jpg', credit: 'A, CC BY-SA 4.0, via Wikimedia Commons', source: 'wikipedia' as const };
+  const own = { url: 'https://cdn.example.com/own.jpg', credit: '© RouteDeck' };
+
+  it('drops Wikipedia photos once there is an own photo', () => {
+    expect(preferOwnPhotos([wiki, own])).toEqual([own]);
+    expect(preferOwnPhotos([wiki])).toEqual([wiki]);
+    expect(preferOwnPhotos([own])).toEqual([own]);
+  });
+
+  it('keeps the source and credit links in normalized media', () => {
+    const [m] = normalizeMedia([{ ...wiki, sourceUrl: 'https://commons.wikimedia.org/wiki/File:W.jpg', licenseUrl: '' }]);
+    expect(m).toEqual({ ...wiki, sourceUrl: 'https://commons.wikimedia.org/wiki/File:W.jpg', isCover: true, order: 1 });
   });
 });

@@ -2000,7 +2000,11 @@ describe('RouteDeck Backend End-to-End Tests (MongoDB)', () => {
         if (url.host === 'en.wikipedia.org') {
           if (url.searchParams.get('list') === 'geosearch') return json({ query: { geosearch: [] } });
           if (url.searchParams.get('titles') === cityName) {
-            return json({ query: { pages: [{ title: cityName, extract: `${cityName} (Rajasthani: [dʒɛsəlmɛr] ⓘ) is a city in Rajasthan.`, description: 'city in India', fullurl: 'https://en.wikipedia.org/wiki/x' }] } });
+            return json({ query: { pages: [{ title: cityName, extract: `${cityName} (Rajasthani: [dʒɛsəlmɛr] ⓘ) is a city in Rajasthan.`, description: 'city in India', fullurl: 'https://en.wikipedia.org/wiki/x', pageimage: 'Fort_poster.jpg' }] } });
+          }
+          if (url.searchParams.get('titles') === 'File:Fort_poster.jpg') {
+            // Not a free licence: no photo, and the destination still opens.
+            return json({ query: { pages: [{ imageinfo: [{ thumburl: 'https://upload.wikimedia.org/x.jpg', width: 2000, extmetadata: { LicenseShortName: { value: 'Fair use' } } }] }] } });
           }
           return json({ query: { pages: [{ missing: true }] } });
         }
@@ -2056,6 +2060,8 @@ describe('RouteDeck Backend End-to-End Tests (MongoDB)', () => {
         name: cityName, type: 'CITY', countryCode: 'IN', timezone: 'Asia/Kolkata', localCurrency: 'INR',
         status: 'ACTIVE', autoAdded: true, verified: false, placesStatus: { added: 0, done: false },
         description: `${cityName} is a city in Rajasthan.`,
+        imageUrl: null,
+        imageCredit: null,
       });
       expect(d.destination.relatedPlaces).toEqual([]);
       for (const k of ['addedByUserId', 'reviewedBy', 'autoFill', 'providerPlaceId', 'viewCount']) expect(d.destination).not.toHaveProperty(k);
@@ -2153,6 +2159,164 @@ describe('RouteDeck Backend End-to-End Tests (MongoDB)', () => {
         .set(user())
         .send({ q: cityName, placeId: cityPlaceId })
         .expect(404);
+    });
+  });
+
+  describe('16. Free Wikipedia photos with credit', () => {
+    const admin = () => ({ Authorization: `Bearer ${adminToken}` });
+    const editor = () => ({ Authorization: `Bearer ${editorToken}` });
+    const user = () => ({ Authorization: `Bearer ${userToken}` });
+    const destName = `E2E Photo Town ${runId}`;
+    const sightName = `E2E Photo Fort ${runId}`;
+    const plainName = `Quiet Corner ${runId}`;
+    const thumb = (f: string) => `https://upload.wikimedia.org/wikipedia/commons/thumb/a/ab/${f}/1280px-${f}`;
+    const wikiCalls: URL[] = [];
+    const userAgents: string[] = [];
+    let fetchSpy: jest.SpyInstance;
+    let destId = '';
+    let sightId = '';
+    let plainId = '';
+    let importedId = '';
+    let ownId = '';
+
+    const json = (body: any) => ({ ok: true, status: 200, json: async () => body }) as unknown as Response;
+    const fileInfo = (file: string) => ({
+      query: {
+        pages: [{
+          title: `File:${file}`,
+          imageinfo: [{
+            url: `https://upload.wikimedia.org/wikipedia/commons/a/ab/${file}`,
+            thumburl: thumb(file),
+            width: 3000,
+            thumbwidth: 1280,
+            descriptionurl: `https://commons.wikimedia.org/wiki/File:${file}`,
+            extmetadata: {
+              LicenseShortName: { value: 'CC BY-SA 4.0' },
+              LicenseUrl: { value: 'https://creativecommons.org/licenses/by-sa/4.0' },
+              Artist: { value: '<a href="//commons.wikimedia.org/wiki/User:Jane">Jane Doe</a>' },
+              ObjectName: { value: file.replace(/\.jpg$/, '') },
+            },
+          }],
+        }],
+      },
+    });
+
+    beforeAll(() => {
+      app.get(PlaceLookupService).clearCache();
+      fetchSpy = jest.spyOn(global, 'fetch').mockImplementation(async (input: any, init: any) => {
+        const url = new URL(String(input));
+        if (url.host !== 'en.wikipedia.org') throw new Error(`Unexpected fetch in e2e: ${url}`);
+        wikiCalls.push(url);
+        userAgents.push(String(init?.headers?.['User-Agent'] || ''));
+        const titles = url.searchParams.get('titles') || '';
+        if (url.searchParams.get('list') === 'geosearch') return json({ query: { geosearch: [{ title: sightName }] } });
+        if (titles.startsWith('File:')) return json(fileInfo(titles.slice(5)));
+        if (titles === destName) {
+          return json({ query: { pages: [{ title: destName, extract: `${destName} is a town.`, pageimage: 'Photo_Town.jpg', fullurl: 'https://en.wikipedia.org/wiki/x' }] } });
+        }
+        if (titles === sightName) {
+          return json({ query: { pages: [{ title: sightName, extract: 'A fort.', pageimage: 'Photo_Fort.jpg', fullurl: 'https://en.wikipedia.org/wiki/y' }] } });
+        }
+        return json({ query: { pages: [{ missing: true }] } });
+      });
+    });
+
+    afterAll(() => {
+      fetchSpy?.mockRestore();
+      app.get(PlaceLookupService).clearCache();
+    });
+
+    it('A new destination gets a free Wikipedia photo with its credit', async () => {
+      const res = await request(app.getHttpServer())
+        .post('/api/v1/admin/destinations')
+        .set(admin())
+        .send({ name: destName, slug: `e2e-goa-${runId}-photo`, type: 'CITY', countryCode: 'IN', latitude: 24.58, longitude: 73.68, timezone: 'Asia/Kolkata', localCurrency: 'INR' })
+        .expect(201);
+      destId = res.body.data.id;
+      expect(res.body.data.imageUrl).toBe(thumb('Photo_Town.jpg'));
+      expect(res.body.data.imageCredit).toEqual({
+        text: 'Jane Doe, CC BY-SA 4.0, via Wikimedia Commons',
+        source: 'wikipedia',
+        sourceUrl: 'https://commons.wikimedia.org/wiki/File:Photo_Town.jpg',
+        licenseUrl: 'https://creativecommons.org/licenses/by-sa/4.0',
+      });
+      // Free photos only, at a standard thumbnail width, with a User-Agent Wikimedia accepts.
+      expect(wikiCalls.find((u) => u.searchParams.get('prop')?.includes('pageimages'))?.searchParams.get('pilicense')).toBe('free');
+      expect(wikiCalls.find((u) => u.searchParams.get('prop') === 'imageinfo')?.searchParams.get('iiurlwidth')).toBe('1280');
+      expect(userAgents.every((ua) => ua.startsWith('RouteDeckBot/1.0'))).toBe(true);
+
+      const pub = await request(app.getHttpServer()).get(`/api/v1/destinations/${destId}`).expect(200);
+      expect(pub.body.data.imageCredit.text).toContain('Jane Doe');
+      expect(pub.body.data).not.toHaveProperty('photoCheckedAt');
+    });
+
+    it('Find free photos fills places without photos and credits Commons photos without one', async () => {
+      const mk = async (body: any) => {
+        const r = await request(app.getHttpServer())
+          .post('/api/v1/admin/places')
+          .set(admin())
+          .send({ destinationId: destId, category: 'TOURIST_ATTRACTION', latitude: 24.58, longitude: 73.68, ...body })
+          .expect(201);
+        return r.body.data.id as string;
+      };
+      sightId = await mk({ name: sightName, slug: `e2e-baga-${runId}-photo-fort` });
+      plainId = await mk({ name: plainName, slug: `e2e-baga-${runId}-photo-plain` });
+      importedId = await mk({ name: `E2E Photo Imported ${runId}`, slug: `e2e-baga-${runId}-photo-imported`, images: ['https://upload.wikimedia.org/wikipedia/commons/c/cd/Old_photo.jpg'] });
+      ownId = await mk({ name: `E2E Photo Own ${runId}`, slug: `e2e-baga-${runId}-photo-own`, media: [{ url: 'https://cdn.example.com/own.jpg', credit: '© RouteDeck' }] });
+
+      await request(app.getHttpServer()).post('/api/v1/admin/photos/free').set(user()).send({ destinationId: destId }).expect(403);
+      const left = await request(app.getHttpServer()).get(`/api/v1/admin/photos/free?destinationId=${destId}`).set(editor()).expect(200);
+      expect(left.body.data.remaining).toBe(3);
+
+      const res = await request(app.getHttpServer()).post('/api/v1/admin/photos/free').set(editor()).send({ destinationId: destId }).expect(200);
+      expect(res.body.data).toEqual({ destinationsAdded: 0, placesAdded: 1, creditsAdded: 1, notFound: 1, remaining: 0, done: true });
+
+      const sight = await request(app.getHttpServer()).get(`/api/v1/admin/places/${sightId}`).set(admin()).expect(200);
+      expect(sight.body.data.media).toEqual([
+        expect.objectContaining({
+          url: thumb('Photo_Fort.jpg'),
+          credit: 'Jane Doe, CC BY-SA 4.0, via Wikimedia Commons',
+          source: 'wikipedia',
+          sourceUrl: 'https://commons.wikimedia.org/wiki/File:Photo_Fort.jpg',
+          isCover: true,
+        }),
+      ]);
+      expect(sight.body.data.images).toEqual([thumb('Photo_Fort.jpg')]);
+      expect(sight.body.data).not.toHaveProperty('photoCheckedAt');
+
+      const imported = await request(app.getHttpServer()).get(`/api/v1/admin/places/${importedId}`).set(admin()).expect(200);
+      expect(imported.body.data.media[0]).toMatchObject({ credit: 'Jane Doe, CC BY-SA 4.0, via Wikimedia Commons', sourceUrl: 'https://commons.wikimedia.org/wiki/File:Old photo.jpg' });
+      expect(imported.body.data.media[0]).not.toHaveProperty('source'); // still the team's own pick
+
+      const own = await request(app.getHttpServer()).get(`/api/v1/admin/places/${ownId}`).set(admin()).expect(200);
+      expect(own.body.data.media).toEqual([expect.objectContaining({ url: 'https://cdn.example.com/own.jpg', credit: '© RouteDeck' })]);
+      const plain = await request(app.getHttpServer()).get(`/api/v1/admin/places/${plainId}`).set(admin()).expect(200);
+      expect(plain.body.data).not.toHaveProperty('media'); // no photo: the app shows its plain picture
+
+      // Each place is looked at once.
+      const again = await request(app.getHttpServer()).post('/api/v1/admin/photos/free').set(admin()).send({ destinationId: destId }).expect(200);
+      expect(again.body.data).toEqual({ destinationsAdded: 0, placesAdded: 0, creditsAdded: 0, notFound: 0, remaining: 0, done: true });
+    });
+
+    it('The team\'s own photos replace the Wikipedia ones', async () => {
+      const sight = await request(app.getHttpServer()).get(`/api/v1/admin/places/${sightId}`).set(admin()).expect(200);
+      const wiki = sight.body.data.media[0];
+      const saved = await request(app.getHttpServer())
+        .put(`/api/v1/admin/places/${sightId}`)
+        .set(admin())
+        .send({ media: [wiki, { url: 'https://cdn.example.com/fort.jpg', credit: '© RouteDeck', isCover: false }] })
+        .expect(200);
+      expect(saved.body.data.media).toEqual([{ url: 'https://cdn.example.com/fort.jpg', credit: '© RouteDeck', isCover: true, order: 1 }]);
+      expect(saved.body.data.images).toEqual(['https://cdn.example.com/fort.jpg']);
+
+      const dest = await request(app.getHttpServer())
+        .put(`/api/v1/admin/destinations/${destId}`)
+        .set(admin())
+        .send({ imageUrl: 'https://cdn.example.com/town.jpg' })
+        .expect(200);
+      expect(dest.body.data.imageUrl).toBe('https://cdn.example.com/town.jpg');
+      expect(dest.body.data.imageCredit).toBeNull();
+      expect(dest.body.data.images).toEqual([]);
     });
   });
 

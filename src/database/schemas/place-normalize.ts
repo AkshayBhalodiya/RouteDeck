@@ -42,6 +42,20 @@ export interface PlaceMedia {
   credit?: string;
   isCover?: boolean;
   order?: number;
+  /** 'wikipedia' for free photos added by themselves; missing for the team's own photos. */
+  source?: 'wikipedia';
+  sourceUrl?: string;
+  licenseUrl?: string;
+}
+
+/**
+ * The team's own photos replace the free Wikipedia ones: once the list has any photo
+ * without `source: 'wikipedia'`, the Wikipedia photos are dropped.
+ */
+export function preferOwnPhotos<T extends PlaceMedia>(media: T[]): T[] {
+  if (!Array.isArray(media)) return media;
+  const own = media.filter((m) => m && m.source !== 'wikipedia');
+  return own.length && own.length < media.length ? own : media;
 }
 
 /** Sorts media by order (cover first when orders tie) and renumbers 1..n with exactly one cover. */
@@ -62,6 +76,7 @@ export function normalizeMedia(media: PlaceMedia[] | undefined | null): PlaceMed
     const out: PlaceMedia = { ...rest, url: rest.url.trim(), isCover: i === coverIdx, order: i + 1 };
     if (isEmpty(out.caption)) delete out.caption;
     if (isEmpty(out.credit)) delete out.credit;
+    for (const k of ['source', 'sourceUrl', 'licenseUrl'] as const) if (isEmpty(out[k])) delete out[k];
     return out;
   });
 }

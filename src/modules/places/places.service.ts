@@ -33,6 +33,7 @@ import {
   imagesToMedia,
   mediaToImages,
   normalizeMedia,
+  preferOwnPhotos,
   toPlaceSummary,
 } from '../../database/schemas/place-normalize';
 import {
@@ -340,11 +341,12 @@ export class PlacesService {
 
     // media <-> images (legacy) stay in step
     if (set.media) {
-      set.media = normalizeMedia(set.media);
+      set.media = normalizeMedia(preferOwnPhotos(set.media));
       set.images = mediaToImages(set.media);
     } else if (set.images) {
       set.images = set.images.map((u: string) => u.trim()).filter(Boolean);
-      set.media = imagesToMedia(set.images, existing?.media as any);
+      set.media = normalizeMedia(preferOwnPhotos(imagesToMedia(set.images, existing?.media as any)));
+      set.images = mediaToImages(set.media);
     } else if ('media' in unset || 'images' in unset) {
       unset.media = '';
       delete unset.images;

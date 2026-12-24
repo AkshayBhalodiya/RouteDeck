@@ -160,7 +160,15 @@ function peFormFromPlace(p) {
       latitude: p?.latitude ?? null,
       longitude: p?.longitude ?? null,
     },
-    media: (p?.media || []).map((m) => ({ url: m.url, caption: m.caption || '', credit: m.credit || '', isCover: !!m.isCover })),
+    media: (p?.media || []).map((m) => ({
+      url: m.url,
+      caption: m.caption || '',
+      credit: m.credit || '',
+      isCover: !!m.isCover,
+      source: m.source || '',
+      sourceUrl: m.sourceUrl || '',
+      licenseUrl: m.licenseUrl || '',
+    })),
     hours: {
       timezone: p?.openingHours?.timezone || '',
       weekly,
@@ -426,12 +434,14 @@ const PE_RENDERERS = {
               <img src="${escapeHtml(m.url)}" alt="" loading="lazy" onerror="this.closest('.pe-media-thumb').classList.add('broken')" />
               <span class="pe-media-broken">Can't load</span>
               ${m.isCover ? '<span class="image-cover-badge">Cover</span>' : ''}
+              ${m.source === 'wikipedia' ? '<span class="pe-wiki-badge" title="Free photo from Wikipedia. It is replaced when you add your own photo.">Wikipedia</span>' : ''}
               <span class="pe-drag" title="Drag to reorder" aria-hidden="true">⠿</span>
             </div>
             <div class="pe-media-fields">
               <label class="checkbox-row"><input type="radio" name="pe-cover" data-media-cover="${i}" ${m.isCover ? 'checked' : ''} /> Cover photo</label>
               <input data-bind="media.${i}.caption" value="${escapeHtml(m.caption)}" maxlength="300" placeholder="Caption" />
               <input data-bind="media.${i}.credit" value="${escapeHtml(m.credit)}" maxlength="300" placeholder="Credit / licence (required)" class="${m.credit.trim() ? '' : 'pe-required'}" aria-required="true" />
+              ${m.sourceUrl ? `<a class="pe-media-source" href="${escapeHtml(m.sourceUrl)}" target="_blank" rel="noopener">Photo page and licence</a>` : ''}
               <div class="pe-media-actions">
                 <button type="button" class="btn btn-secondary btn-sm" data-media-move="${i}" data-dir="-1" ${i === 0 ? 'disabled' : ''} aria-label="Move left">←</button>
                 <button type="button" class="btn btn-secondary btn-sm" data-media-move="${i}" data-dir="1" ${i === list.length - 1 ? 'disabled' : ''} aria-label="Move right">→</button>
@@ -979,7 +989,16 @@ function peFetchApply() {
   }
   if (on('media')) {
     const photo = fd.media[0];
-    f.media.push({ url: photo.url, caption: photo.caption || '', credit: photo.credit, isCover: !f.media.some((m) => m.isCover) });
+    // Picked by hand, so it counts as one of the team's photos (no source), with its credit links.
+    f.media.push({
+      url: photo.url,
+      caption: photo.caption || '',
+      credit: photo.credit,
+      isCover: !f.media.some((m) => m.isCover),
+      source: '',
+      sourceUrl: photo.sourceUrl || '',
+      licenseUrl: photo.licenseUrl || '',
+    });
   }
   if (on('openingHours')) {
     const weekly = fd.openingHours.weekly || [];
@@ -1057,8 +1076,7 @@ async function peUploadFiles(files) {
       });
       const json = await res.json().catch(() => ({}));
       if (!res.ok || !json.success) throw new Error(json?.error?.details?.[0]?.message || json?.message || `Upload failed (${res.status})`);
-      pe.form.media.push({ url: json.data.url, caption: '', credit: '', isCover: pe.form.media.length === 0 });
-      pe.dirty = true;
+      peAddOwnPhoto(json.data.url);
     } catch (err) {
       showToast(`${file.name}: ${err.message}`, true);
     } finally {
@@ -1069,14 +1087,22 @@ async function peUploadFiles(files) {
   }
 }
 
+/** Adds one of the team's own photos. Own photos replace the free Wikipedia ones. */
+function peAddOwnPhoto(url) {
+  const before = pe.form.media.length;
+  pe.form.media = pe.form.media.filter((m) => m.source !== 'wikipedia');
+  if (pe.form.media.length < before) showToast('Your photo replaces the Wikipedia photo');
+  pe.form.media.push({ url, caption: '', credit: '', isCover: !pe.form.media.some((m) => m.isCover), source: '', sourceUrl: '', licenseUrl: '' });
+  pe.dirty = true;
+}
+
 function peAddMediaUrl() {
   const input = $('pe-media-url');
   const url = input.value.trim();
   if (!url) return;
   if (!peIsHttps(url)) return showToast('Use a full https:// image link', true);
   if (pe.form.media.some((m) => m.url === url)) return showToast('That image is already added', true);
-  pe.form.media.push({ url, caption: '', credit: '', isCover: pe.form.media.length === 0 });
-  pe.dirty = true;
+  peAddOwnPhoto(url);
   peRenderPanel('media');
   peRenderTabs();
 }
@@ -1234,6 +1260,9 @@ function pePayload() {
           credit: m.credit.trim(),
           isCover: !!m.isCover,
           order: i + 1,
+          ...(m.source ? { source: m.source } : {}),
+          ...(m.sourceUrl ? { sourceUrl: m.sourceUrl } : {}),
+          ...(m.licenseUrl ? { licenseUrl: m.licenseUrl } : {}),
         }))
       : null,
     openingHours,

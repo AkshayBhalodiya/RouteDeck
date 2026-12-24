@@ -169,6 +169,17 @@ export class DestinationsService {
     if (update.localCurrency)
       update.localCurrency = update.localCurrency.toUpperCase();
     if ('bestTimeToVisit' in update) update.bestTimeToVisit = cleanSeason(update.bestTimeToVisit);
+    if ('imageUrl' in update) {
+      // A new image link is the team's own photo: it replaces the Wikipedia photo and its credit.
+      update.imageUrl = String(update.imageUrl || '').trim() || null;
+      const current: any = await this.destinationModel.findById(id).select('imageUrl images').lean().exec();
+      if (current && (current.imageUrl || null) !== update.imageUrl) {
+        update.imageCredit = null;
+        if (!('images' in update) && current.imageUrl && (current.images || []).includes(current.imageUrl)) {
+          update.images = (current.images || []).filter((u: string) => u !== current.imageUrl);
+        }
+      }
+    }
 
     const updated = await this.destinationModel
       .findByIdAndUpdate(id, update, { new: true })

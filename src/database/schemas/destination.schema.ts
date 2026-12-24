@@ -52,6 +52,17 @@ export class Destination {
   @Prop({ type: [String], default: [] })
   images: string[];
 
+  /**
+   * Credit for `imageUrl` when it is a free Wikipedia photo:
+   * { text, source: 'wikipedia', sourceUrl, licenseUrl }. Null for the team's own photos.
+   */
+  @Prop({ type: Object, default: null })
+  imageCredit: Record<string, any> | null;
+
+  /** When the free-photo search last looked for a Wikipedia photo. Never sent out. */
+  @Prop({ type: Date, default: undefined, select: false })
+  photoCheckedAt?: Date;
+
   /** { months, peakMonths, avoidMonths, avoidReason, note } (months 1-12) */
   @Prop({ type: Object, default: null })
   bestTimeToVisit: Record<string, any> | null;

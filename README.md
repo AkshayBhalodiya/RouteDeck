@@ -142,6 +142,28 @@ The place records `provider: "geoapify"` and `providerPlaceId`.
 - Credit is required: Geoapify and "© OpenStreetMap contributors" for place data, the photo's credit line,
   and Wikipedia (CC BY-SA) if you keep its text. Ticket prices, tips and rules are not fetched.
 
+## Free photos (Wikipedia / Wikimedia Commons)
+
+Destinations and places without a photo get a free one from Wikipedia: the main photo of the matching
+article, only when Wikimedia marks it with a free licence (CC BY, CC BY-SA, CC0 or public domain) and it
+is at least 600 px wide. Each photo keeps its credit ("Author, licence, via Wikimedia Commons") and links to
+its Commons page and licence. It costs nothing (no key, no paid API).
+
+- **When:** destinations added by app search and by the admin form (if no image link is given), places added
+  with "Add places" or by app search, and anything else when you press **Find free photos** on the
+  Destinations page (`POST /api/v1/admin/photos/free { destinationId? }`, Admin and Editor, about 7 s per call,
+  call again until `done`; `GET` the same path for the count left). Each destination and place is looked at
+  once. The same button adds the missing credit to photos that are already Commons links (for example from an
+  import file).
+- **Your photos win:** a place's Wikipedia photos have `source: "wikipedia"` in `media`. As soon as the place
+  has any photo of your own, the Wikipedia ones are removed. A destination's `imageCredit`
+  (`{ text, source, sourceUrl, licenseUrl }`) is cleared when you change its image link.
+- **No photo found:** the app keeps its plain picture.
+- **Wikimedia's rules we follow:** thumbnails are asked at a standard width (1280 px; other widths are
+  throttled), and requests send a User-Agent with a contact (`WIKIMEDIA_CONTACT`, or `APP_URL` when it is an
+  https address). The app loads the photos straight from upload.wikimedia.org. Show the credit wherever the
+  photo is shown.
+
 ## Data quality, verification and bulk export
 
 **Completeness score.** Admin place responses include `completeness: { score, total, missing }`, counted over nine

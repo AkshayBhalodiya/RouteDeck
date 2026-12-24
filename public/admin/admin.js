@@ -920,6 +920,11 @@ function openDestinationModal(dest = null) {
   $('dest-tz').value = dest?.timezone || 'UTC';
   $('dest-currency').value = dest?.localCurrency || 'USD';
   $('dest-image').value = dest?.imageUrl || '';
+  const credit = dest?.imageCredit;
+  $('dest-image-credit').classList.toggle('hidden', !credit?.text);
+  $('dest-image-credit').textContent = credit?.text
+    ? `Free photo from Wikipedia: ${credit.text}. Paste your own image link to replace it.`
+    : '';
   $('dest-desc').value = dest?.description || '';
   $('dest-featured').value = String(Boolean(dest?.featured));
   $('dest-status').value = dest?.status || 'ACTIVE';
@@ -1094,7 +1099,8 @@ $('destination-form').addEventListener('submit', async (e) => {
     longitude: parseFloat($('dest-lon').value),
     timezone: $('dest-tz').value.trim(),
     localCurrency: $('dest-currency').value.trim().toUpperCase(),
-    imageUrl: $('dest-image').value.trim() || undefined,
+    // Empty clears the photo when editing; the app then shows its plain picture.
+    imageUrl: $('dest-image').value.trim() || (id ? null : undefined),
     description: $('dest-desc').value.trim(),
     featured: $('dest-featured').value === 'true',
     status: $('dest-status').value,
@@ -1456,6 +1462,40 @@ document.addEventListener('submit', async (e) => {
     }
   }
 });
+
+// Free Wikipedia photos for destinations and places without one (about 7 s per call).
+async function findFreePhotos(destinationId) {
+  const btn = $('free-photos-btn');
+  const total = { destinationsAdded: 0, placesAdded: 0, creditsAdded: 0, notFound: 0 };
+  btn.disabled = true;
+  try {
+    for (let round = 0; round < 60; round++) {
+      btn.textContent = round ? `Finding photos… (${total.destinationsAdded + total.placesAdded} added)` : 'Finding photos…';
+      const res = await api('/admin/photos/free', { method: 'POST', body: JSON.stringify(destinationId ? { destinationId } : {}) });
+      const r = res.data;
+      Object.keys(total).forEach((k) => (total[k] += r[k] || 0));
+      if (r.done) break;
+    }
+    const parts = [];
+    if (total.destinationsAdded) parts.push(`${total.destinationsAdded} destination photos`);
+    if (total.placesAdded) parts.push(`${total.placesAdded} place photos`);
+    if (total.creditsAdded) parts.push(`credits for ${total.creditsAdded} places`);
+    showToast(
+      parts.length
+        ? `Added ${parts.join(', ')}${total.notFound ? `. ${total.notFound} had no free photo on Wikipedia` : ''}.`
+        : total.notFound
+          ? `No free photo found on Wikipedia for the ${total.notFound} left without one.`
+          : 'Everything without a photo has already been looked at.',
+    );
+    loadDestinations();
+  } catch (err) {
+    showToast(err.message, true);
+  } finally {
+    btn.disabled = false;
+    btn.textContent = 'Find free photos';
+  }
+}
+$('free-photos-btn')?.addEventListener('click', () => findFreePhotos());
 
 // Delegated table actions
 document.addEventListener('click', async (e) => {

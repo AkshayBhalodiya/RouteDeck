@@ -121,6 +121,7 @@ import {
 import { QUICK_ADD_MAX, QuickAddPlacesService } from './quick-add-places.service';
 import { DestinationsService } from '../destinations/destinations.service';
 import { DestinationDiscoveryService } from '../destinations/destination-discovery.service';
+import { FreePhotosService } from '../destinations/free-photos.service';
 import {
   CreateDestinationDto,
   ListDestinationsQueryDto,
@@ -474,6 +475,14 @@ export class PlaceLookupDetailsQueryDto {
   placeId: string;
 }
 
+export class FreePhotosDto {
+  @ApiPropertyOptional({ description: 'Only this destination and its places; leave out for all' })
+  @IsOptional()
+  @IsString()
+  @Length(1, 100)
+  destinationId?: string;
+}
+
 @ApiTags('Admin')
 @ApiBearerAuth('access-token')
 @Roles(UserRole.ADMIN)
@@ -509,6 +518,7 @@ export class AdminController {
     private readonly placeLookup: PlaceLookupService,
     private readonly quickAdd: QuickAddPlacesService,
     private readonly discovery: DestinationDiscoveryService,
+    private readonly freePhotos: FreePhotosService,
   ) {}
 
   private async logAdminAction(
@@ -745,13 +755,29 @@ export class AdminController {
     @CurrentUser('id') adminId: string,
     @Body() dto: CreateDestinationDto,
   ) {
-    const created: any = await this.destinationsService.create(dto);
+    let created: any = await this.destinationsService.create(dto);
     await this.logAdminAction(
       adminId,
       'DESTINATION_CREATED',
       'DESTINATION',
       created.id,
     );
+    if (!created.imageUrl) {
+      // A free Wikipedia photo with its credit, until the team adds its own.
+      await this.destinationModel.updateOne({ _id: created.id }, { $set: { photoCheckedAt: new Date() } }).exec();
+      // At most 4 s here; "Find free photos" on the Destinations page tries again later.
+      let timer: NodeJS.Timeout | undefined;
+      const found = await Promise.race([
+        this.freePhotos.destinationPhoto({ _id: created.id, name: created.name, latitude: created.latitude, longitude: created.longitude, images: created.images }).catch(() => false),
+        new Promise<boolean>((resolve) => (timer = setTimeout(() => resolve(false), 4000))),
+      ]).finally(() => clearTimeout(timer));
+      if (found) {
+        const fresh = await this.destinationModel.findById(created.id).exec();
+        if (fresh) created = fresh.toJSON();
+      } else {
+        await this.destinationModel.updateOne({ _id: created.id, $or: [{ imageUrl: null }, { imageUrl: '' }] }, { $set: { photoCheckedAt: null } }).exec();
+      }
+    }
     return created;
   }
 
@@ -852,6 +878,31 @@ export class AdminController {
   })
   placeLookupDetails(@Query() query: PlaceLookupDetailsQueryDto) {
     return this.placeLookup.details(query.placeId);
+  }
+
+  // ==================== FREE PHOTOS (Wikipedia / Wikimedia Commons) ====================
+  @Get('photos/free')
+  @Roles(UserRole.ADMIN, UserRole.EDITOR)
+  @ResponseMessage('Destinations and places still to look at for a free photo')
+  @ApiOperation({ summary: 'How many destinations and places have no photo and were not looked at yet (Admin, Editor)' })
+  async freePhotosRemaining(@Query() query: FreePhotosDto) {
+    return { remaining: await this.freePhotos.remaining(query.destinationId) };
+  }
+
+  @Post('photos/free')
+  @Roles(UserRole.ADMIN, UserRole.EDITOR)
+  @HttpCode(200)
+  @ResponseMessage('Free photos added')
+  @ApiOperation({
+    summary:
+      'Adds free Wikipedia photos (with credit) to destinations and places without photos, and credits to Commons photos without one. About 7 s per call; call again until done (Admin, Editor)',
+  })
+  async fillFreePhotos(@CurrentUser('id') adminId: string, @Body() dto: FreePhotosDto) {
+    const out = await this.freePhotos.fill(dto.destinationId);
+    if (out.destinationsAdded || out.placesAdded || out.creditsAdded) {
+      await this.logAdminAction(adminId, 'FREE_PHOTOS_ADDED', dto.destinationId ? 'DESTINATION' : 'PLACE', dto.destinationId || 'all', out);
+    }
+    return out;
   }
 
   // ==================== ADD PLACES TO A DESTINATION (pick from suggestions) ====================

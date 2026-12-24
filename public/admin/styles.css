@@ -383,6 +383,22 @@ body {
   font-weight: 600;
 }
 
+.pe-wiki-badge {
+  position: absolute;
+  bottom: 4px;
+  left: 4px;
+  padding: 1px 6px;
+  border-radius: 6px;
+  background: rgba(0, 0, 0, 0.65);
+  color: #fff;
+  font-size: 10px;
+  font-weight: 600;
+}
+
+.pe-media-source {
+  font-size: 12px;
+}
+
 .image-tile-actions {
   position: absolute;
   right: 4px;

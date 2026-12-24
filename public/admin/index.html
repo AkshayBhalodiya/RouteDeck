@@ -199,6 +199,7 @@
                 <option value="review">Auto-added, to review (most used first)</option>
               </select>
               <button class="btn btn-secondary" data-open-import="destinations">Import CSV / Excel</button>
+              <button id="free-photos-btn" class="btn btn-secondary" title="Adds free Wikipedia photos, with their credit, to destinations and places that have no photo. Your own photos always replace them.">Find free photos</button>
               <button id="add-destination-btn" class="btn btn-primary">+ Add Destination</button>
             </div>
           </div>
@@ -458,7 +459,7 @@
           <div class="form-group"><label for="dest-tz">Timezone</label><input id="dest-tz" required /></div>
           <div class="form-group"><label for="dest-currency">Currency</label><input id="dest-currency" maxlength="3" required /></div>
         </div>
-        <div class="form-group"><label for="dest-image">Image URL</label><input id="dest-image" /></div>
+        <div class="form-group"><label for="dest-image">Image URL</label><input id="dest-image" /><small id="dest-image-credit" class="hidden" style="color:var(--muted)"></small></div>
         <div class="form-group"><label for="dest-desc">Description</label><textarea id="dest-desc" rows="2"></textarea></div>
         <fieldset class="dest-season">
           <legend>When to go</legend>

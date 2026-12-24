@@ -40,6 +40,11 @@ export default () => ({
     // Admin "Fetch details" in the place editor (https://www.geoapify.com, free plan: 3,000 credits/day).
     geoapifyApiKey: (process.env.GEOAPIFY_API_KEY || '').trim(),
   },
+  wikimedia: {
+    // Contact shown to Wikimedia in the User-Agent of Wikipedia requests (a URL or email).
+    // Falls back to APP_URL when that is an https:// address.
+    contact: (process.env.WIKIMEDIA_CONTACT || '').trim(),
+  },
   weather: {
     provider: process.env.WEATHER_PROVIDER || 'open-meteo',
     apiKey: process.env.WEATHER_API_KEY || '',
