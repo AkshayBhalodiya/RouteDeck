@@ -5,6 +5,9 @@ import { EntityStatus, PlacePublishState } from '../../common/enums';
 import { currencyForCountry } from '../../common/utils/country-currency';
 import { escapeRegex } from '../../common/utils/validation.util';
 import { Destination, DestinationDocument } from '../../database/schemas/destination.schema';
+import { ItineraryItem } from '../../database/schemas/itinerary-item.schema';
+import { Place, PlaceDocument } from '../../database/schemas/place.schema';
+import { SavedItem } from '../../database/schemas/saved-item.schema';
 import {
   DestinationCandidate,
   NearbySuggestion,
@@ -22,8 +25,10 @@ export { AUTO_FILL_VERSION, isFillDone };
 
 /** How many places an auto-added destination gets, at most. */
 export const AUTO_FILL_TARGET = 20;
-/** Fewer well-known places than this → top up with other places found. */
-const AUTO_FILL_MIN = 12;
+/** A place needs Wikipedia articles in at least this many languages to count as loved by travellers. */
+export const POPULAR_MIN_LANGUAGES = 3;
+/** Fewer popular places than this → also take places with any Wikipedia article, most languages first. */
+const AUTO_FILL_MIN = 6;
 /** Kinds of places looked for (each about 4 Geoapify credits, cached for an hour). */
 const AUTO_FILL_GROUPS: SuggestionGroup[] = ['sights', 'temples', 'nature', 'activities'];
 /** Destination types searched inside their boundary, not in a circle around their centre. */
@@ -55,6 +60,9 @@ export class DestinationDiscoveryService {
 
   constructor(
     @InjectModel(Destination.name) private readonly destinationModel: Model<DestinationDocument>,
+    @InjectModel(Place.name) private readonly placeModel: Model<PlaceDocument>,
+    @InjectModel(ItineraryItem.name) private readonly itineraryItemModel: Model<any>,
+    @InjectModel(SavedItem.name) private readonly savedItemModel: Model<any>,
     private readonly lookup: PlaceLookupService,
     private readonly quickAdd: QuickAddPlacesService,
     private readonly destinations: DestinationsService,
@@ -240,18 +248,23 @@ export class DestinationDiscoveryService {
         .exec();
       if (claimed) {
         let picked: string[] = [];
+        let hidden = 0;
         try {
           const existing = await this.quickAdd.existingPlaces(destinationId);
           const found = await this.findPlaces(dest);
-          picked = pickPlaces(found.filter((s) => !findExisting(s, existing)));
+          const scores = await this.lookup.popularity(found.map((f) => f.wikidata || '').filter(Boolean));
+          const chosen = choosePopular(found, scores);
+          picked = chosen.filter((s) => !findExisting(s, existing)).map((s) => s.placeId);
+          // Only when popularity could be checked: never hide places on a Wikidata outage.
+          if (scores.size) hidden = await this.hideUnpicked(destinationId, chosen);
         } catch (err) {
           this.logger.warn(`Could not find places for ${dest.name}: ${(err as Error).message}`);
         }
         await this.destinationModel.updateOne(
           { _id: destinationId },
           picked.length
-            ? { $set: { 'autoFill.pending': picked } }
-            : { $set: { 'autoFill.finishedAt': new Date() } },
+            ? { $set: { 'autoFill.pending': picked, 'autoFill.hidden': hidden } }
+            : { $set: { 'autoFill.finishedAt': new Date(), 'autoFill.hidden': hidden } },
         );
       }
       dest = await this.destinationModel.findById(destinationId).lean().exec();
@@ -289,6 +302,48 @@ export class DestinationDiscoveryService {
   }
 
   /**
+   * Hides places that an earlier fill added and that aren't among the popular ones now:
+   * they go back to Draft (admin can publish them again). Places the team added or edited,
+   * or that a user saved or put in a trip, are never touched. Returns how many were hidden.
+   */
+  private async hideUnpicked(destinationId: string, chosen: NearbySuggestion[]): Promise<number> {
+    const auto: any[] = await this.placeModel
+      .find({
+        destinationId,
+        provider: 'geoapify',
+        publishState: PlacePublishState.PUBLISHED,
+        $and: [
+          { $or: [{ createdBy: null }, { createdBy: { $exists: false } }] },
+          { $or: [{ updatedBy: null }, { updatedBy: { $exists: false } }] },
+        ],
+      })
+      .select('name location providerPlaceId')
+      .lean()
+      .exec();
+    const keepIds = new Set(chosen.map((c) => c.placeId));
+    const drop = auto.filter(
+      (p) =>
+        !(p.providerPlaceId && keepIds.has(p.providerPlaceId)) &&
+        !chosen.some((c) => findExisting(c, [p])),
+    );
+    if (!drop.length) return 0;
+    const ids = drop.map((p) => String(p._id));
+    const [inTrips, saved] = await Promise.all([
+      this.itineraryItemModel.distinct('placeId', { placeId: { $in: ids } }).exec(),
+      this.savedItemModel.distinct('itemId', { itemId: { $in: ids } }).exec(),
+    ]);
+    const used = new Set([...inTrips, ...saved].map(String));
+    const hide = ids.filter((id) => !used.has(id));
+    if (!hide.length) return 0;
+    await this.placeModel.updateMany(
+      { _id: { $in: hide }, publishState: PlacePublishState.PUBLISHED },
+      { $set: { publishState: PlacePublishState.DRAFT } },
+    );
+    this.logger.log(`Auto-fill: hid ${hide.length} less known places of destination ${destinationId}`);
+    return hide.length;
+  }
+
+  /**
    * Places of several kinds for a destination, well-known ones first. A state or region
    * is searched inside its boundary (a circle round its centre misses most of it); a
    * town in a circle, so sights just outside its limits count. A kind that fails is skipped.
@@ -317,10 +372,28 @@ export class DestinationDiscoveryService {
 }
 
 /** Well-known sights first (the list comes sorted that way); others only to reach a minimum. */
-export function pickPlaces(suggestions: NearbySuggestion[], target = AUTO_FILL_TARGET, min = AUTO_FILL_MIN): string[] {
-  const known = suggestions.filter((s) => s.wellKnown).slice(0, target);
-  const others = suggestions.filter((s) => !s.wellKnown).slice(0, Math.max(0, min - known.length));
-  return [...known, ...others].map((s) => s.placeId);
+/**
+ * The places travellers love: Wikipedia articles in at least POPULAR_MIN_LANGUAGES
+ * languages, most first, up to `target`. When fewer than `min` qualify, places with any
+ * article fill in, most languages first. Places with no Wikipedia link are never taken.
+ * Without popularity data (Wikidata unreachable): the well-known ones in found order, up to 12.
+ */
+export function choosePopular(
+  found: NearbySuggestion[],
+  scores: Map<string, number>,
+  target = AUTO_FILL_TARGET,
+  min = AUTO_FILL_MIN,
+): NearbySuggestion[] {
+  const known = found.filter((s) => s.wellKnown);
+  if (!scores.size) return known.slice(0, 12);
+  const score = (s: NearbySuggestion) => (s.wikidata ? scores.get(s.wikidata) ?? 0 : 0);
+  const ranked = known
+    .map((s, i) => ({ s, n: score(s), i }))
+    .filter((x) => x.n > 0)
+    .sort((a, b) => b.n - a.n || a.i - b.i);
+  const popular = ranked.filter((x) => x.n >= POPULAR_MIN_LANGUAGES).slice(0, target);
+  const extra = popular.length < min ? ranked.filter((x) => x.n < POPULAR_MIN_LANGUAGES).slice(0, min - popular.length) : [];
+  return [...popular, ...extra].map((x) => x.s);
 }
 
 /**

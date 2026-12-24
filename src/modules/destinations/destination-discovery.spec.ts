@@ -1,7 +1,7 @@
-import { cleanWikiExtract } from '../../integrations/place-lookup/place-lookup.service';
+import { cleanWikiExtract, wikidataId, wikipediaLanguages } from '../../integrations/place-lookup/place-lookup.service';
 import { toDestinationCandidates } from '../../integrations/place-lookup/place-lookup.service';
 import { currencyForCountry } from '../../common/utils/country-currency';
-import { isSameDestination, mergeSuggestions, pickPlaces } from './destination-discovery.service';
+import { choosePopular, isSameDestination, mergeSuggestions } from './destination-discovery.service';
 
 describe('destination discovery helpers', () => {
   it('keeps towns, districts, states and countries and names them by their level', () => {
@@ -21,10 +21,21 @@ describe('destination discovery helpers', () => {
     expect(out[1].timezone).toBeNull();
   });
 
-  it('picks well-known sights first and tops up to a minimum with others', () => {
-    const s = (id: string, wellKnown: boolean) => ({ placeId: id, wellKnown } as any);
-    expect(pickPlaces([s('k1', true), s('k2', true), s('o1', false), s('o2', false), s('o3', false)], 12, 4)).toEqual(['k1', 'k2', 'o1', 'o2']);
-    expect(pickPlaces([s('k1', true), s('k2', true), s('k3', true), s('o1', false)], 2, 2)).toEqual(['k1', 'k2']);
+  it('picks the places loved by travellers: most Wikipedia languages first, no unknown filler', () => {
+    const s = (id: string, wellKnown: boolean, wikidata?: string) => ({ placeId: id, name: id, wellKnown, wikidata }) as any;
+    const found = [s('shrine', true, 'Q1'), s('fort', true, 'Q2'), s('lake', true, 'Q3'), s('statue', false), s('bazaar', true, 'Q4'), s('ghat', true)];
+    const scores = new Map([['Q1', 1], ['Q2', 40], ['Q3', 12], ['Q4', 3]]);
+    // 3 popular (3+ languages); fewer than 4 → the 1-language shrine fills in; never statue or ghat.
+    expect(choosePopular(found, scores, 20, 4).map((x: any) => x.placeId)).toEqual(['fort', 'lake', 'bazaar', 'shrine']);
+    expect(choosePopular(found, scores, 2, 2).map((x: any) => x.placeId)).toEqual(['fort', 'lake']);
+    // Wikidata unreachable: well-known ones in found order.
+    expect(choosePopular(found, new Map(), 20, 4).map((x: any) => x.placeId)).toEqual(['shrine', 'fort', 'lake', 'bazaar', 'ghat']);
+  });
+
+  it('counts Wikipedia languages only', () => {
+    expect(wikipediaLanguages({ enwiki: {}, hiwiki: {}, frwiki: {}, commonswiki: {}, enwikivoyage: {}, zh_yuewiki: {} })).toBe(4);
+    expect(wikidataId(' q42 ')).toBe('Q42');
+    expect(wikidataId('en:Foo')).toBeNull();
   });
 
   it('treats the same name close by in the same country as the same destination', () => {

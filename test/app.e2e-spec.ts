@@ -1939,13 +1939,15 @@ describe('RouteDeck Backend End-to-End Tests (MongoDB)', () => {
     const groupPlaces: Record<string, { n: number[]; known: number[] }> = {
       'tourism.sights': { n: [0, 1, 2, 3, 4, 5, 6], known: [0, 1, 2] },
       'religion.place_of_worship': { n: [10, 11, 12, 13], known: [10, 11] },
-      natural: { n: [20, 21, 22], known: [] },
+      natural: { n: [20, 21, 22], known: [20] },
       activity: { n: [], known: [] },
     };
     const sightId = (n: number) => `e2e-gp-sight-${runId}-${n}`;
     const sightName = (n: number) => `E2E Sight ${runId} ${n}`;
-    // 5 well-known (kinds taken in turn), then others up to 12.
-    const expectedSights = [0, 10, 1, 11, 2, 3, 12, 20, 4, 13, 21, 5];
+    // Wikipedia languages per well-known place (Wikidata sitelinks).
+    const languages: Record<number, number> = { 0: 40, 1: 2, 2: 8, 10: 5, 11: 1, 20: 3 };
+    // 4 loved by travellers (3+ languages, most first), then the best known up to 6. No unknown filler.
+    const expectedSights = [0, 2, 10, 20, 1, 11];
     const placesFilters: string[] = [];
     let fetchSpy: jest.SpyInstance;
     let keySpy: jest.SpyInstance;
@@ -1996,6 +1998,17 @@ describe('RouteDeck Backend End-to-End Tests (MongoDB)', () => {
               },
             }],
           });
+        }
+        if (url.host === 'www.wikidata.org') {
+          const ids = url.searchParams.get('ids')!.split('|');
+          const entities = Object.fromEntries(
+            ids.map((id) => {
+              const n = languages[Number(id.slice(1))] || 0;
+              const sitelinks = Object.fromEntries(Array.from({ length: n }, (_, i) => [`l${'a'.repeat(i)}wiki`, {}]));
+              return [id, { id, sitelinks: { ...sitelinks, commonswiki: {} } }];
+            }),
+          );
+          return json({ entities });
         }
         if (url.host === 'en.wikipedia.org') {
           if (url.searchParams.get('list') === 'geosearch') return json({ query: { geosearch: [] } });
@@ -2067,7 +2080,7 @@ describe('RouteDeck Backend End-to-End Tests (MongoDB)', () => {
       for (const k of ['addedByUserId', 'reviewedBy', 'autoFill', 'providerPlaceId', 'viewCount']) expect(d.destination).not.toHaveProperty(k);
 
       const fill = await request(app.getHttpServer()).post(`/api/v1/destinations/${newId}/auto-fill`).expect(200);
-      expect(fill.body.data).toEqual({ added: 12, skipped: 0, failed: 0, remaining: 0, done: true });
+      expect(fill.body.data).toEqual({ added: 6, skipped: 0, failed: 0, remaining: 0, done: true });
       // A town is searched in a circle round it, for each kind of place.
       expect(placesFilters.length).toBe(4);
       expect(placesFilters.every((f) => f.startsWith('circle:'))).toBe(true);
@@ -2075,9 +2088,9 @@ describe('RouteDeck Backend End-to-End Tests (MongoDB)', () => {
       const pub = await request(app.getHttpServer()).get(`/api/v1/destinations/${newId}`).expect(200);
       // Well-known places of every kind first, then others up to 12.
       expect(pub.body.data.relatedPlaces.map((p: any) => p.name).sort()).toEqual(expectedSights.map(sightName).sort());
-      expect(pub.body.data.placesStatus).toEqual({ added: 12, done: true });
+      expect(pub.body.data.placesStatus).toEqual({ added: 6, done: true });
       const places = await request(app.getHttpServer()).get(`/api/v1/places?destinationId=${newId}`).expect(200);
-      expect(places.body.data.length).toBe(12);
+      expect(places.body.data.length).toBe(6);
       expect(places.body.data[0].category).toBe('HISTORICAL_PLACE');
 
       // Curated destinations: auto-fill does nothing and they count as verified.
@@ -2096,7 +2109,7 @@ describe('RouteDeck Backend End-to-End Tests (MongoDB)', () => {
       expect(again.body.data.created).toBe(false);
       expect(again.body.data.destination.id).toBe(newId);
       expect(again.body.data.autoFill.done).toBe(true);
-      expect(again.body.data.destination.relatedPlaces.length).toBe(12);
+      expect(again.body.data.destination.relatedPlaces.length).toBe(6);
       const look = await request(app.getHttpServer()).get(`/api/v1/destinations/lookup?q=${cityName}`).set(user()).expect(200);
       expect(look.body.data.results[0].existingId).toBe(newId);
       const res = await request(app.getHttpServer()).get(`/api/v1/search?q=${cityName}`).expect(200);
@@ -2109,11 +2122,29 @@ describe('RouteDeck Backend End-to-End Tests (MongoDB)', () => {
         .expect(400);
     });
 
-    it('Destinations filled under the old rules get topped up once and their intro tidied', async () => {
+    it('Older fills are picked again: random places hidden, ones the team edited or users saved kept', async () => {
+      // Three places an earlier fill added that aren't popular: one untouched, one edited by the team, one saved by a user.
+      const extra: Record<string, string> = {};
+      for (const k of ['random', 'edited', 'saved']) {
+        const res = await request(app.getHttpServer())
+          .post('/api/v1/admin/places')
+          .set(admin())
+          .send({ destinationId: newId, name: `E2E Old ${k} ${runId}`, slug: `e2e-baga-${runId}-old-${k}`, category: 'TOURIST_ATTRACTION', latitude: 26.5, longitude: 70.5 })
+          .expect(201);
+        extra[k] = res.body.data.id;
+        await publishPlace(extra[k]);
+        await connection.collection('places').updateOne(
+          { _id: extra[k] as any },
+          { $set: { provider: 'geoapify', providerPlaceId: `e2e-old-${k}-${runId}` }, $unset: { createdBy: '', updatedBy: '' } },
+        );
+      }
+      await connection.collection('places').updateOne({ _id: extra.edited as any }, { $set: { updatedBy: 'some-admin' } });
+      await request(app.getHttpServer()).post('/api/v1/users/me/saved').set(user()).send({ itemType: 'PLACE', itemId: extra.saved }).expect(201);
+
       const started = new Date(Date.now() - 86_400_000);
       await connection.collection('destinations').updateOne({ _id: newId as any }, {
         $set: {
-          autoFill: { pending: [], added: 6, skipped: 0, failed: 0, startedAt: started, finishedAt: started },
+          autoFill: { v: 2, pending: [], added: 9, skipped: 0, failed: 0, startedAt: started, finishedAt: started },
           description: `${cityName} (Hindi: [dʒɛsəlmɛr]; lit. 'golden') is a city in Rajasthan.`,
         },
       });
@@ -2121,12 +2152,18 @@ describe('RouteDeck Backend End-to-End Tests (MongoDB)', () => {
       expect(before.body.data.placesStatus.done).toBe(false);
 
       const fill = await request(app.getHttpServer()).post(`/api/v1/destinations/${newId}/auto-fill`).expect(200);
-      // Places already there are skipped; the 2 others not taken the first time are added.
-      expect(fill.body.data).toEqual({ added: 2, skipped: 0, failed: 0, remaining: 0, done: true });
+      // The 6 popular places are already there, so nothing new.
+      expect(fill.body.data).toEqual({ added: 0, skipped: 0, failed: 0, remaining: 0, done: true });
       const after = await request(app.getHttpServer()).get(`/api/v1/destinations/${newId}`).expect(200);
       expect(after.body.data.description).toBe(`${cityName} is a city in Rajasthan.`);
       expect(after.body.data.placesStatus.done).toBe(true);
-      expect(after.body.data.relatedPlaces.length).toBe(14);
+      const names = after.body.data.relatedPlaces.map((p: any) => p.name);
+      expect(names).toHaveLength(8);
+      expect(names).toEqual(expect.arrayContaining([`E2E Old edited ${runId}`, `E2E Old saved ${runId}`]));
+      expect(names).not.toContain(`E2E Old random ${runId}`);
+      // Hidden, not deleted: back to Draft, so admin can publish it again.
+      const hidden = await connection.collection('places').findOne({ _id: extra.random as any });
+      expect(hidden?.publishState).toBe('DRAFT');
     });
 
     it('A phone code is refused as a country code', async () => {
@@ -2141,7 +2178,7 @@ describe('RouteDeck Backend End-to-End Tests (MongoDB)', () => {
     it('Admin sees it as auto-added, can mark it reviewed, and can hide it', async () => {
       const list = await request(app.getHttpServer()).get(`/api/v1/admin/destinations?q=${cityName}`).set(admin()).expect(200);
       expect(list.body.data[0]).toMatchObject({ id: newId, autoAdded: true, reviewedAt: null, addedByUserId: null, tripCount: 0 });
-      expect(list.body.data[0].autoFill).toMatchObject({ v: 2, added: 2 });
+      expect(list.body.data[0].autoFill).toMatchObject({ v: 3, added: 0, hidden: 1 });
       expect(list.body.data[0].viewCount).toBeGreaterThanOrEqual(1);
 
       await request(app.getHttpServer()).post(`/api/v1/admin/destinations/${newId}/review`).set(user()).expect(403);
