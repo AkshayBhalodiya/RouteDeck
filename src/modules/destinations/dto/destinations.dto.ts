@@ -8,6 +8,7 @@ import {
   IsOptional,
   IsString,
   Length,
+  Matches,
   Max,
   Min,
   ValidateNested,
@@ -52,6 +53,7 @@ export class CreateDestinationDto {
   @ApiProperty({ example: 'IN' })
   @IsString()
   @Length(2, 2)
+  @Matches(/^[A-Za-z]{2}$/, { message: 'countryCode must be a 2-letter ISO country code such as IN (not a phone code)' })
   countryCode: string;
 
   @ApiPropertyOptional({ example: null })

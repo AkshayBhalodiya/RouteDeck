@@ -7,6 +7,7 @@ import {
 } from '@nestjs/common';
 import { InjectModel } from '@nestjs/mongoose';
 import { Model } from 'mongoose';
+import { isFillDone } from './fill-status';
 import { buildPaginationMeta } from '../../common/dto/pagination.dto';
 import { EntityStatus, PUBLIC_PLACE_FILTER } from '../../common/enums';
 import {
@@ -230,6 +231,6 @@ export function toPublicDestination(d: Record<string, any>) {
     autoAdded: !!d.autoAdded,
     /** Curated by the team, or an auto-added one the team has checked. */
     verified: !d.autoAdded || !!d.reviewedAt,
-    ...(d.autoAdded ? { placesStatus: { added: autoFill?.added || 0, done: !!autoFill?.finishedAt } } : {}),
+    ...(d.autoAdded ? { placesStatus: { added: autoFill?.added || 0, done: isFillDone(autoFill) } } : {}),
   };
 }

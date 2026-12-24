@@ -300,6 +300,8 @@ export class PlaceLookupService {
   async nearby(
     destination: LookupDestination & { type?: string },
     group: SuggestionGroup = 'sights',
+    /** Search inside this Geoapify place's boundary (a state or region) instead of a circle. */
+    boundaryPlaceId?: string | null,
   ): Promise<NearbySuggestion[]> {
     const lat = destination?.latitude;
     const lon = destination?.longitude;
@@ -311,7 +313,7 @@ export class PlaceLookupService {
     const radius = SUGGESTION_RADIUS_M[destination.type || ''] || SUGGESTION_RADIUS_M.CITY;
     const params = new URLSearchParams({
       categories,
-      filter: `circle:${lon},${lat},${radius}`,
+      filter: boundaryPlaceId ? `place:${boundaryPlaceId}` : `circle:${lon},${lat},${radius}`,
       bias: `proximity:${lon},${lat}`,
       limit: String(SUGGESTION_LIMIT),
       lang: 'en',
@@ -477,7 +479,7 @@ export class PlaceLookupService {
     const page = pageRes?.query?.pages?.[0];
     if (!page || page.missing) return null;
 
-    const extract = String(page.extract || '').replace(/\s+\n/g, '\n').trim();
+    const extract = cleanWikiExtract(String(page.extract || '').replace(/\s+\n/g, '\n').trim());
     const description = extract ? extract.slice(0, 2000) : '';
     const desc = String(page.description || '').trim();
     const shortDescription = desc && desc.length <= 200 ? desc[0].toUpperCase() + desc.slice(1) : '';
@@ -659,4 +661,35 @@ export function bestTitle(name: string, titles: string[]): string | null {
     }
   }
   return bestScore >= 0.5 ? best : null;
+}
+
+/**
+ * Wikipedia intros start with pronunciations and other-language names:
+ * "Mussoorie (Garhwali: [məsuːriː]) is a hill station…". Drops those brackets from
+ * the first sentence; other brackets stay.
+ */
+export function cleanWikiExtract(text: string): string {
+  if (!text) return text;
+  // End of the first sentence, not counting full stops inside brackets ("lit. 'Northern Land'").
+  let depth = 0;
+  let headEnd = Math.min(text.length, 600);
+  for (let i = 0; i < headEnd; i++) {
+    const ch = text[i];
+    if (ch === '(' || ch === '[') depth++;
+    else if ((ch === ')' || ch === ']') && depth > 0) depth--;
+    else if (ch === '.' && depth === 0 && /\s/.test(text[i + 1] || '')) {
+      headEnd = i + 1;
+      break;
+    }
+  }
+  let head = text.slice(0, headEnd);
+  const tail = text.slice(headEnd);
+  const noisy = /pronounced|pronunciation|listen|ⓘ|IPA|[ːˈˌəɪʊɛɔæɐʃʒθðŋɳɖɾʰ]|\[|^\s*(?:[A-Z][\p{L} ]{1,30}):|;\s*lit\.|\blit\.|\bromani[sz]ed\b|\b[A-Z][a-z]+ script\b/u;
+  let prev = '';
+  while (prev !== head) {
+    prev = head;
+    head = head.replace(/\s*\((?:[^()]|\([^()]*\))*\)/g, (m) => (noisy.test(m.replace(/^\s*\(/, '')) ? '' : m));
+  }
+  head = head.replace(/\s{2,}/g, ' ').replace(/\s+([,.;])/g, '$1');
+  return (head + tail).trim();
 }

@@ -1,6 +1,7 @@
+import { cleanWikiExtract } from '../../integrations/place-lookup/place-lookup.service';
 import { toDestinationCandidates } from '../../integrations/place-lookup/place-lookup.service';
 import { currencyForCountry } from '../../common/utils/country-currency';
-import { isSameDestination, pickPlaces } from './destination-discovery.service';
+import { isSameDestination, mergeSuggestions, pickPlaces } from './destination-discovery.service';
 
 describe('destination discovery helpers', () => {
   it('keeps towns, districts, states and countries and names them by their level', () => {
@@ -37,5 +38,30 @@ describe('destination discovery helpers', () => {
     expect(currencyForCountry('in')).toBe('INR');
     expect(currencyForCountry('TH')).toBe('THB');
     expect(currencyForCountry('ZZ')).toBe('USD');
+  });
+});
+
+describe('more places for searched destinations', () => {
+  const s = (id: string, wellKnown: boolean, name = id) => ({ placeId: id, name, wellKnown }) as any;
+
+  it('takes kinds in turn, well-known first, each place once', () => {
+    const out = mergeSuggestions([
+      [s('fort', true), s('lake', true), s('statue', false)],
+      [s('temple', true), s('Fort', true, 'fort'), s('shrine', false)],
+      [],
+    ]);
+    expect(out.map((x: any) => x.placeId)).toEqual(['fort', 'temple', 'lake', 'statue', 'shrine']);
+  });
+
+  it('drops pronunciations from the first sentence of a Wikipedia intro only', () => {
+    expect(cleanWikiExtract('Mussoorie (Garhwali: [məsuːriː]) is a hill station. It is 35 km (22 mi) away.')).toBe(
+      'Mussoorie is a hill station. It is 35 km (22 mi) away.',
+    );
+    expect(
+      cleanWikiExtract(
+        "Uttarakhand (Hindi: Uttarākhaṇḍ, pronounced [ˈʊt̪ːəɾaːkʰəɳɖ]; lit. 'Northern Land'), formerly known as Uttaranchal (the official name until 2007), is a state in India.",
+      ),
+    ).toBe('Uttarakhand, formerly known as Uttaranchal (the official name until 2007), is a state in India.');
+    expect(cleanWikiExtract('The City Palace (built 1559) is a palace.')).toBe('The City Palace (built 1559) is a palace.');
   });
 });

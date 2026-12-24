@@ -10,17 +10,26 @@ import {
   NearbySuggestion,
   PLACE_LOOKUP_ATTRIBUTION,
   PlaceLookupService,
+  SuggestionGroup,
+  cleanWikiExtract,
 } from '../../integrations/place-lookup/place-lookup.service';
 import { findExisting, QuickAddPlacesService } from '../admin/quick-add-places.service';
 import { DestinationsService } from './destinations.service';
+import { AUTO_FILL_VERSION, isFillDone } from './fill-status';
 
-/** How many places an auto-added destination gets. */
-export const AUTO_FILL_TARGET = 12;
-/** Fewer well-known sights than this → top up with other sights nearby. */
-const AUTO_FILL_MIN = 6;
+export { AUTO_FILL_VERSION, isFillDone };
+
+/** How many places an auto-added destination gets, at most. */
+export const AUTO_FILL_TARGET = 20;
+/** Fewer well-known places than this → top up with other places found. */
+const AUTO_FILL_MIN = 12;
+/** Kinds of places looked for (each about 4 Geoapify credits, cached for an hour). */
+const AUTO_FILL_GROUPS: SuggestionGroup[] = ['sights', 'temples', 'nature', 'activities'];
+/** Destination types searched inside their boundary, not in a circle around their centre. */
+const BOUNDARY_TYPES = new Set(['STATE', 'COUNTRY', 'TOURIST_REGION']);
 /** Stop starting new places after this long, so the request ends in time; the next call goes on. */
 const FILL_BUDGET_MS = 6_000;
-const FILL_PARALLEL = 4;
+const FILL_PARALLEL = 5;
 /** Two destinations with the same name this close are the same one. */
 const SAME_DESTINATION_KM = 30;
 
@@ -201,12 +210,25 @@ export class DestinationDiscoveryService {
     let dest: any = await this.destinationModel.findById(destinationId).lean().exec();
     if (!dest) throw new NotFoundException('Destination not found');
 
+    // Filled under older rules: tidy the description and pick places again (existing ones are skipped).
+    if (dest.autoFill && (dest.autoFill.v || 1) < AUTO_FILL_VERSION && !dest.autoFill.pending?.length) {
+      const reset = await this.destinationModel
+        .findOneAndUpdate(
+          { _id: destinationId, 'autoFill.startedAt': dest.autoFill.startedAt },
+          { $set: { autoFill: null, description: cleanWikiExtract(dest.description || '') } },
+          { new: true },
+        )
+        .lean()
+        .exec();
+      if (reset) dest = reset;
+    }
+
     if (!dest.autoFill) {
       // Claim the start so two calls don't both pick places.
       const claimed = await this.destinationModel
         .findOneAndUpdate(
           { _id: destinationId, autoFill: null },
-          { $set: { autoFill: { pending: [], added: 0, skipped: 0, failed: 0, startedAt: new Date(), finishedAt: null } } },
+          { $set: { autoFill: { v: AUTO_FILL_VERSION, pending: [], added: 0, skipped: 0, failed: 0, startedAt: new Date(), finishedAt: null } } },
           { new: true },
         )
         .lean()
@@ -215,8 +237,8 @@ export class DestinationDiscoveryService {
         let picked: string[] = [];
         try {
           const existing = await this.quickAdd.existingPlaces(destinationId);
-          const nearby = await this.lookup.nearby(dest, 'sights');
-          picked = pickPlaces(nearby.filter((s) => !findExisting(s, existing)));
+          const found = await this.findPlaces(dest);
+          picked = pickPlaces(found.filter((s) => !findExisting(s, existing)));
         } catch (err) {
           this.logger.warn(`Could not find places for ${dest.name}: ${(err as Error).message}`);
         }
@@ -261,6 +283,24 @@ export class DestinationDiscoveryService {
     return fillStatus(after?.autoFill);
   }
 
+  /**
+   * Places of several kinds for a destination, well-known ones first. A state or region
+   * is searched inside its boundary (a circle round its centre misses most of it); a
+   * town in a circle, so sights just outside its limits count. A kind that fails is skipped.
+   */
+  private async findPlaces(dest: any): Promise<NearbySuggestion[]> {
+    const boundary = BOUNDARY_TYPES.has(dest.type) && dest.providerPlaceId ? dest.providerPlaceId : null;
+    const lists = await Promise.all(
+      AUTO_FILL_GROUPS.map((g) =>
+        this.lookup.nearby(dest, g, boundary).catch((err) => {
+          this.logger.warn(`Finding ${g} for ${dest.name} failed: ${(err as Error).message}`);
+          return [] as NearbySuggestion[];
+        }),
+      ),
+    );
+    return mergeSuggestions(lists);
+  }
+
   /** Admin: mark an auto-added destination as checked. */
   async markReviewed(destinationId: string, adminId: string) {
     const updated = await this.destinationModel
@@ -278,15 +318,40 @@ export function pickPlaces(suggestions: NearbySuggestion[], target = AUTO_FILL_T
   return [...known, ...others].map((s) => s.placeId);
 }
 
+/**
+ * One list from several kinds: each place once (by id, or same name), well-known first,
+ * taking the kinds in turn so the list isn't all temples or all parks.
+ */
+export function mergeSuggestions(lists: NearbySuggestion[][]): NearbySuggestion[] {
+  const seenIds = new Set<string>();
+  const seenNames = new Set<string>();
+  const out: NearbySuggestion[] = [];
+  const take = (s: NearbySuggestion) => {
+    const name = slugify(s.name);
+    if (seenIds.has(s.placeId) || (name && seenNames.has(name))) return;
+    seenIds.add(s.placeId);
+    if (name) seenNames.add(name);
+    out.push(s);
+  };
+  for (const wellKnown of [true, false]) {
+    const queues = lists.map((l) => l.filter((s) => s.wellKnown === wellKnown));
+    for (let i = 0; queues.some((q) => i < q.length); i++) {
+      for (const q of queues) if (i < q.length) take(q[i]);
+    }
+  }
+  return out;
+}
+
 export function fillStatus(f: any): AutoFillStatus {
   return {
     added: f?.added || 0,
     skipped: f?.skipped || 0,
     failed: f?.failed || 0,
     remaining: f?.pending?.length || 0,
-    done: !!f?.finishedAt,
+    done: isFillDone(f),
   };
 }
+
 
 export function isSameDestination(
   d: { name: string; countryCode?: string; latitude?: number; longitude?: number },
