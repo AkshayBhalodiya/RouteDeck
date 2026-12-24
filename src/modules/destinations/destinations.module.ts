@@ -4,11 +4,12 @@ import { PlacesModule } from '../places/places.module';
 import { DestinationDiscoveryService } from './destination-discovery.service';
 import { DestinationsController } from './destinations.controller';
 import { DestinationsService } from './destinations.service';
+import { FreePhotosService } from './free-photos.service';
 
 @Module({
   imports: [PlacesModule],
   controllers: [DestinationsController],
-  providers: [DestinationsService, QuickAddPlacesService, DestinationDiscoveryService],
-  exports: [DestinationsService, QuickAddPlacesService, DestinationDiscoveryService],
+  providers: [DestinationsService, QuickAddPlacesService, DestinationDiscoveryService, FreePhotosService],
+  exports: [DestinationsService, QuickAddPlacesService, DestinationDiscoveryService, FreePhotosService],
 })
 export class DestinationsModule {}

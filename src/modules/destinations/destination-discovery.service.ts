@@ -15,6 +15,7 @@ import {
 } from '../../integrations/place-lookup/place-lookup.service';
 import { findExisting, QuickAddPlacesService } from '../admin/quick-add-places.service';
 import { DestinationsService } from './destinations.service';
+import { destinationCredit } from './free-photos.service';
 import { AUTO_FILL_VERSION, isFillDone } from './fill-status';
 
 export { AUTO_FILL_VERSION, isFillDone };
@@ -147,6 +148,10 @@ export class DestinationDiscoveryService {
       type: c.type,
       countryCode: c.countryCode,
       description: summary?.description || '',
+      // A free Wikipedia photo with its credit; the team's own photo replaces it later.
+      ...(summary?.photo
+        ? { imageUrl: summary.photo.url, images: [summary.photo.url], imageCredit: destinationCredit(summary.photo), photoCheckedAt: new Date() }
+        : { photoCheckedAt: new Date() }),
       latitude: c.latitude,
       longitude: c.longitude,
       timezone: c.timezone || 'UTC',

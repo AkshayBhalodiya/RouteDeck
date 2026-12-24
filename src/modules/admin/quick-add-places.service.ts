@@ -26,8 +26,8 @@ export type QuickAddResult =
 
 /**
  * "Add places" for a destination: suggests places around it and adds the ticked ones
- * as drafts, filled from Geoapify + Wikipedia. Photos are left out on purpose: the team
- * adds its own photos in the place editor.
+ * as drafts, filled from Geoapify + Wikipedia, with the article's free photo and its
+ * credit when there is one. A photo the team adds later replaces the Wikipedia one.
  */
 @Injectable()
 export class QuickAddPlacesService {
@@ -139,6 +139,7 @@ export class QuickAddPlacesService {
       longitude: f.longitude,
       openingHours: f.openingHours,
       facilities: f.facilities?.length ? f.facilities : undefined,
+      media: f.media?.length ? f.media.map((m: any, i: number) => ({ ...m, isCover: i === 0, order: i + 1 })) : undefined,
       contactInfo:
         f.phone || f.email || f.website
           ? { phone: f.phone || undefined, email: f.email || undefined, website: f.website || undefined }
@@ -147,6 +148,7 @@ export class QuickAddPlacesService {
       providerPlaceId: details.source?.providerPlaceId || placeId,
     };
     Object.keys(body).forEach((k) => body[k] === undefined && delete body[k]);
+    // Notes about a missing or skipped photo are noise here: the place simply has no photo yet.
     const notes: string[] = [...(details.notes || [])].filter((n: string) => !/photo/i.test(n));
 
     // Same checks as the editor's save. A field the checks refuse is dropped, not the place.
@@ -199,6 +201,7 @@ export class QuickAddPlacesService {
 
 const FILLED_LABELS: [string, string][] = [
   ['address', 'address'],
+  ['media', 'photo'],
   ['shortDescription', 'short description'],
   ['description', 'description'],
   ['openingHours', 'hours'],

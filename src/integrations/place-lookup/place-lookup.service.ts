@@ -24,11 +24,23 @@ import { parseOsmOpeningHours } from './osm-opening-hours';
 
 const GEOAPIFY = 'https://api.geoapify.com';
 const WIKI_API = 'https://en.wikipedia.org/w/api.php';
-const USER_AGENT = 'RouteDeck-Admin/1.0 (place details lookup)';
+/**
+ * Wikimedia asks every client for a User-Agent with a way to contact the operator;
+ * without one the API treats us as unidentified (10 requests a minute).
+ * https://foundation.wikimedia.org/wiki/Policy:Wikimedia_Foundation_User-Agent_Policy
+ */
+const USER_AGENT_BASE = 'RouteDeckBot/1.0';
 const CACHE_MS = 60 * 60 * 1000;
 const CACHE_MAX = 1000;
 const SEARCH_RADIUS_M = 50_000;
 const MIN_PHOTO_WIDTH = 600;
+/**
+ * Wikimedia only serves a fixed list of thumbnail widths (20, 40, 60, 120, 250, 330,
+ * 500, 960, 1280, 1920, 3840) without rate limits; other widths are throttled.
+ * https://phabricator.wikimedia.org/T414805
+ */
+export const WIKI_PHOTO_WIDTH = 1280;
+const WIKIMEDIA_UPLOAD = /^https:\/\/upload\.wikimedia\.org\/wikipedia\/commons\//;
 
 export const PLACE_LOOKUP_ATTRIBUTION = [
   { text: 'Powered by Geoapify', url: 'https://www.geoapify.com/' },
@@ -65,6 +77,18 @@ const CATEGORY_MAP: [string, PlaceCategory][] = [
 
 /** Photo licences that allow reuse with credit. */
 const OPEN_LICENCE = /^(cc[ -]by(-sa)?([ -][\d.]+)?|cc0|public domain|pd\b)/i;
+
+/** A free photo from Wikimedia Commons, ready to store as place media. */
+export interface WikiPhoto {
+  url: string;
+  caption: string;
+  /** "Author, CC BY-SA 4.0, via Wikimedia Commons" */
+  credit: string;
+  source: 'wikipedia';
+  /** The photo's page on Wikimedia Commons (author, licence, original). */
+  sourceUrl?: string;
+  licenseUrl?: string;
+}
 
 export interface LookupDestination {
   name?: string;
@@ -187,6 +211,13 @@ export class PlaceLookupService {
 
   constructor(private readonly config: ConfigService) {}
 
+  private get userAgent(): string {
+    const contact = String(this.config.get<string>('wikimedia.contact') || '').trim();
+    const appUrl = String(this.config.get<string>('appUrl') || '').trim();
+    const reach = contact || (/^https:\/\//.test(appUrl) ? appUrl : '');
+    return reach ? `${USER_AGENT_BASE} (${reach})` : USER_AGENT_BASE;
+  }
+
   private get apiKey(): string {
     return String(this.config.get<string>('placeLookup.geoapifyApiKey') || '').trim();
   }
@@ -282,8 +313,8 @@ export class PlaceLookupService {
         const title = bestTitle(name, (geo?.query?.geosearch || []).map((g: any) => String(g.title)));
         if (title) wiki = await this.wikipedia(`en:${title}`, name);
       }
-      if (!wiki || !wiki.description) return null;
-      return { title: wiki.title, url: wiki.url, description: wiki.description };
+      if (!wiki) return null;
+      return { title: wiki.title, url: wiki.url, description: wiki.description, photo: wiki.photo };
     } catch (err) {
       this.logger.warn(`Wikipedia summary for ${name} failed: ${(err as Error).message}`);
       return null;
@@ -474,6 +505,8 @@ export class PlaceLookupService {
       explaintext: '1',
       exsentences: '5',
       piprop: 'name',
+      // Only photos with a free licence (never the fair-use posters and logos).
+      pilicense: 'free',
       inprop: 'url',
     });
     const page = pageRes?.query?.pages?.[0];
@@ -484,36 +517,14 @@ export class PlaceLookupService {
     const desc = String(page.description || '').trim();
     const shortDescription = desc && desc.length <= 200 ? desc[0].toUpperCase() + desc.slice(1) : '';
 
-    let photo: { url: string; caption: string; credit: string } | null = null;
+    let photo: WikiPhoto | null = null;
     let photoNote = '';
     if (page.pageimage) {
-      const img = await this.wikiQuery({
-        titles: `File:${page.pageimage}`,
-        prop: 'imageinfo',
-        iiprop: 'url|size|extmetadata',
-        iiurlwidth: '1600',
-      });
-      const info = img?.query?.pages?.[0]?.imageinfo?.[0];
-      const meta = info?.extmetadata || {};
-      const licence = stripHtml(meta.LicenseShortName?.value);
-      const artist = stripHtml(meta.Artist?.value) || 'Unknown author';
-      const width = Number(info?.thumbwidth || info?.width || 0);
-      const url = String(info?.thumburl || info?.url || '');
-      if (!url.startsWith('https://')) {
-        photoNote = 'The Wikipedia photo has no usable link.';
-      } else if (!OPEN_LICENCE.test(licence)) {
-        photoNote = `The Wikipedia photo was skipped because its licence (${licence || 'unknown'}) may not allow reuse.`;
-      } else if (width && width < MIN_PHOTO_WIDTH) {
-        photoNote = `The Wikipedia photo was skipped because it is only ${width}px wide.`;
-      } else {
-        photo = {
-          url,
-          caption: stripHtml(meta.ObjectName?.value).slice(0, 300) || page.title,
-          credit: `${artist}, ${licence}, via Wikimedia Commons`.slice(0, 300),
-        };
-      }
+      const checked = await this.filePhoto(String(page.pageimage), String(page.title));
+      photo = checked.photo;
+      photoNote = checked.note;
     } else {
-      photoNote = 'The Wikipedia article has no main photo.';
+      photoNote = 'The Wikipedia article has no free main photo.';
     }
 
     return {
@@ -526,10 +537,101 @@ export class PlaceLookupService {
     };
   }
 
+  /**
+   * A free Wikipedia photo of a place or destination: the main photo of its article
+   * (the `en:Title` tag from OpenStreetMap, or the article found by name and position).
+   * Null when there is none. Never throws.
+   */
+  async findPhoto(opts: {
+    name: string;
+    wikipediaTag?: string | null;
+    latitude?: number | null;
+    longitude?: number | null;
+    /** Destinations: try the article named like the destination first. */
+    byName?: boolean;
+  }): Promise<WikiPhoto | null> {
+    const lat = typeof opts.latitude === 'number' ? opts.latitude : undefined;
+    const lon = typeof opts.longitude === 'number' ? opts.longitude : undefined;
+    const cacheKey = `p:${opts.byName ? 'n' : 'g'}:${opts.wikipediaTag || ''}:${opts.name}:${lat},${lon}`;
+    const cached = this.fromCache(cacheKey);
+    if (cached !== null) return cached.photo;
+    try {
+      let photo: WikiPhoto | null = null;
+      if (opts.byName) {
+        photo = (await this.destinationSummary(opts.name, lat, lon))?.photo || null;
+      } else {
+        photo = (await this.wikipedia(opts.wikipediaTag || undefined, opts.name, lat, lon))?.photo || null;
+      }
+      this.toCache(cacheKey, { photo });
+      return photo;
+    } catch (err) {
+      this.logger.warn(`Wikipedia photo for ${opts.name} failed: ${(err as Error).message}`);
+      return null;
+    }
+  }
+
+  /**
+   * Credit for a photo that is already on Wikimedia Commons (an upload.wikimedia.org
+   * link without a credit, e.g. from an import file). Null when the link is not a
+   * Commons file or its licence is not free. Never throws.
+   */
+  async commonsCredit(url: string): Promise<Omit<WikiPhoto, 'url' | 'caption'> | null> {
+    const file = commonsFileName(url);
+    if (!file) return null;
+    try {
+      const { photo } = await this.filePhoto(file, file.replace(/\.[a-z0-9]+$/i, ''), { anyWidth: true });
+      if (!photo) return null;
+      return { credit: photo.credit, source: 'wikipedia', sourceUrl: photo.sourceUrl, licenseUrl: photo.licenseUrl };
+    } catch (err) {
+      this.logger.warn(`Commons credit for ${file} failed: ${(err as Error).message}`);
+      return null;
+    }
+  }
+
+  /** Licence, author and a standard-width link of one Commons file. */
+  private async filePhoto(file: string, title: string, opts: { anyWidth?: boolean } = {}) {
+    const img = await this.wikiQuery({
+      titles: `File:${file}`,
+      prop: 'imageinfo',
+      iiprop: 'url|size|extmetadata',
+      iiurlwidth: String(WIKI_PHOTO_WIDTH),
+    });
+    const info = img?.query?.pages?.[0]?.imageinfo?.[0];
+    const meta = info?.extmetadata || {};
+    const licence = stripHtml(meta.LicenseShortName?.value);
+    const artist = stripHtml(meta.Artist?.value) || 'Unknown author';
+    // The original's width: the thumbnail link is never wider than the original.
+    const width = Number(info?.width || info?.thumbwidth || 0);
+    const url = String(info?.thumburl || info?.url || '');
+    const sourceUrl = String(info?.descriptionurl || '');
+    const licenseUrl = String(meta.LicenseUrl?.value || '').trim();
+    let note = '';
+    let photo: WikiPhoto | null = null;
+    if (!info) {
+      note = 'The Wikipedia photo could not be found on Wikimedia Commons.';
+    } else if (!url.startsWith('https://')) {
+      note = 'The Wikipedia photo has no usable link.';
+    } else if (!OPEN_LICENCE.test(licence)) {
+      note = `The Wikipedia photo was skipped because its licence (${licence || 'unknown'}) may not allow reuse.`;
+    } else if (!opts.anyWidth && width && width < MIN_PHOTO_WIDTH) {
+      note = `The Wikipedia photo was skipped because it is only ${width}px wide.`;
+    } else {
+      photo = {
+        url,
+        caption: stripHtml(meta.ObjectName?.value).slice(0, 300) || title,
+        credit: `${artist}, ${licence}, via Wikimedia Commons`.slice(0, 300),
+        source: 'wikipedia',
+        ...(sourceUrl.startsWith('https://') ? { sourceUrl: sourceUrl.slice(0, 2000) } : {}),
+        ...(/^https?:\/\//.test(licenseUrl) ? { licenseUrl: licenseUrl.replace(/^http:/, 'https:').slice(0, 2000) } : {}),
+      };
+    }
+    return { photo, note };
+  }
+
   private async wikiQuery(params: Record<string, string>) {
     const qs = new URLSearchParams({ action: 'query', format: 'json', formatversion: '2', ...params });
     const res = await fetch(`${WIKI_API}?${qs}`, {
-      headers: { 'User-Agent': USER_AGENT, Accept: 'application/json' },
+      headers: { 'User-Agent': this.userAgent, 'Api-User-Agent': this.userAgent, Accept: 'application/json' },
       signal: AbortSignal.timeout(8000),
     });
     if (!res.ok) throw new Error(`Wikipedia HTTP ${res.status}`);
@@ -614,6 +716,24 @@ function mapFacilities(fac: any, raw: Record<string, any>): PlaceFacility[] {
   if (yes(fac?.dogs) || yes(raw.dog)) out.add(PlaceFacility.PET_FRIENDLY);
   if (yes(raw.drinking_water)) out.add(PlaceFacility.DRINKING_WATER);
   return [...out];
+}
+
+/**
+ * "File.jpg" from a Wikimedia Commons link, full size or thumbnail:
+ * …/wikipedia/commons/a/ab/File.jpg or …/wikipedia/commons/thumb/a/ab/File.jpg/1280px-File.jpg.
+ * Null for anything else (other sites, or files local to one Wikipedia, which may not be free).
+ */
+export function commonsFileName(url: string): string | null {
+  const u = String(url || '').trim();
+  if (!WIKIMEDIA_UPLOAD.test(u)) return null;
+  const path = u.replace(WIKIMEDIA_UPLOAD, '').split(/[?#]/)[0];
+  const m = /^(?:thumb\/)?[0-9a-f]\/[0-9a-f]{2}\/([^/]+)/.exec(path);
+  if (!m) return null;
+  try {
+    return decodeURIComponent(m[1]).replace(/_/g, ' ');
+  } catch {
+    return null;
+  }
 }
 
 function firstValue(v: unknown): string {

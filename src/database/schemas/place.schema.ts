@@ -66,6 +66,10 @@ export class Place {
   @Prop({ type: [Object], default: undefined })
   media?: Record<string, any>[];
 
+  /** When the free-photo search last looked for a Wikipedia photo or credit. Never sent out. */
+  @Prop({ type: Date, default: undefined, select: false })
+  photoCheckedAt?: Date;
+
   @Prop({ type: Number, default: null, min: 0, max: 5 })
   rating: number | null;
 

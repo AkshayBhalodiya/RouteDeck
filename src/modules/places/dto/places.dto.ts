@@ -187,6 +187,26 @@ export class PlaceMediaDto {
   @IsInt()
   @Min(1)
   order?: number;
+
+  @ApiPropertyOptional({
+    enum: ['wikipedia'],
+    description: 'Set on free photos added by themselves from Wikipedia / Wikimedia Commons. Your own photos (no source) replace them.',
+  })
+  @IsOptional()
+  @IsIn(['wikipedia'], { message: 'source must be "wikipedia" or left out' })
+  source?: 'wikipedia';
+
+  @ApiPropertyOptional({ example: 'https://commons.wikimedia.org/wiki/File:City_Palace.jpg', description: 'Where the photo comes from (credit link)' })
+  @IsOptional()
+  @IsUrl(HTTPS_URL, { message: 'media sourceUrl must be a full https:// link' })
+  @MaxLength(2000)
+  sourceUrl?: string;
+
+  @ApiPropertyOptional({ example: 'https://creativecommons.org/licenses/by-sa/4.0', description: 'Link to the photo licence' })
+  @IsOptional()
+  @IsUrl(HTTPS_URL, { message: 'media licenseUrl must be a full https:// link' })
+  @MaxLength(2000)
+  licenseUrl?: string;
 }
 
 export class OpeningPeriodDto {
