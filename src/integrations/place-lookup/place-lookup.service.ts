@@ -24,6 +24,7 @@ import { parseOsmOpeningHours } from './osm-opening-hours';
 
 const GEOAPIFY = 'https://api.geoapify.com';
 const WIKI_API = 'https://en.wikipedia.org/w/api.php';
+const WIKIDATA_API = 'https://www.wikidata.org/w/api.php';
 /**
  * Wikimedia asks every client for a User-Agent with a way to contact the operator;
  * without one the API treats us as unidentified (10 requests a minute).
@@ -126,6 +127,8 @@ export interface NearbySuggestion {
   distanceM: number | null;
   /** Has a Wikipedia or Wikidata link, so it is probably a known sight. */
   wellKnown: boolean;
+  /** Wikidata id (Q…), when OpenStreetMap links one: used to rank by popularity. */
+  wikidata?: string | null;
 }
 
 export interface DestinationCandidate {
@@ -375,10 +378,49 @@ export class PlaceLookupService {
         category: mapCategory(p.categories) || null,
         distanceM: typeof p.distance === 'number' ? Math.round(p.distance) : null,
         wellKnown: !!(p.wiki_and_media?.wikipedia || p.wiki_and_media?.wikidata || raw.wikipedia || raw.wikidata),
+        wikidata: wikidataId(p.wiki_and_media?.wikidata || raw.wikidata),
       });
     }
     out.sort((a, b) => Number(b.wellKnown) - Number(a.wellKnown) || (a.distanceM ?? 0) - (b.distanceM ?? 0));
     this.toCache(cacheKey, out);
+    return out;
+  }
+
+  // ==================== POPULARITY (Wikidata, free) ====================
+
+  /**
+   * How well known each place is: the number of Wikipedia languages with an article about
+   * it, from Wikidata (free, no key; 50 ids per request; cached for an hour). A place
+   * travellers love has articles in many languages; a local shrine has one or none.
+   * Ids that fail to load are left out of the map.
+   */
+  async popularity(ids: string[]): Promise<Map<string, number>> {
+    const out = new Map<string, number>();
+    const todo: string[] = [];
+    for (const id of [...new Set(ids.map(wikidataId).filter(Boolean) as string[])]) {
+      const hit = this.fromCache(`wd:${id}`);
+      if (typeof hit === 'number') out.set(id, hit);
+      else todo.push(id);
+    }
+    for (let i = 0; i < todo.length; i += 50) {
+      const batch = todo.slice(i, i + 50);
+      try {
+        const qs = new URLSearchParams({ action: 'wbgetentities', ids: batch.join('|'), props: 'sitelinks', format: 'json' });
+        const res = await fetch(`${WIKIDATA_API}?${qs}`, {
+          headers: { 'User-Agent': this.userAgent, 'Api-User-Agent': this.userAgent, Accept: 'application/json' },
+          signal: AbortSignal.timeout(8000),
+        });
+        if (!res.ok) throw new Error(`Wikidata HTTP ${res.status}`);
+        const data: any = await res.json();
+        for (const id of batch) {
+          const n = wikipediaLanguages(data?.entities?.[id]?.sitelinks);
+          out.set(id, n);
+          this.toCache(`wd:${id}`, n);
+        }
+      } catch (err) {
+        this.logger.warn(`Wikidata popularity lookup failed: ${(err as Error).message}`);
+      }
+    }
     return out;
   }
 
@@ -812,4 +854,16 @@ export function cleanWikiExtract(text: string): string {
   }
   head = head.replace(/\s{2,}/g, ' ').replace(/\s+([,.;])/g, '$1');
   return (head + tail).trim();
+}
+
+/** "Q12345" from an OSM/Geoapify wikidata tag, or null. */
+export function wikidataId(v: unknown): string | null {
+  const m = /^Q\d+$/i.exec(String(v || '').trim());
+  return m ? m[0].toUpperCase() : null;
+}
+
+/** Number of Wikipedia languages in Wikidata sitelinks (not Commons, Wikivoyage, Wikisource and the like). */
+export function wikipediaLanguages(sitelinks: Record<string, unknown> | null | undefined): number {
+  const NOT_WIKIPEDIA = new Set(['commonswiki', 'specieswiki', 'metawiki', 'mediawikiwiki', 'wikidatawiki', 'sourceswiki', 'outreachwiki', 'wikimaniawiki']);
+  return Object.keys(sitelinks || {}).filter((k) => /^[a-z_]+wiki$/.test(k) && !NOT_WIKIPEDIA.has(k)).length;
 }
