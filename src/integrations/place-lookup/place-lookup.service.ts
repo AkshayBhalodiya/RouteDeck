@@ -26,7 +26,7 @@ const GEOAPIFY = 'https://api.geoapify.com';
 const WIKI_API = 'https://en.wikipedia.org/w/api.php';
 const USER_AGENT = 'RouteDeck-Admin/1.0 (place details lookup)';
 const CACHE_MS = 60 * 60 * 1000;
-const CACHE_MAX = 300;
+const CACHE_MAX = 1000;
 const SEARCH_RADIUS_M = 50_000;
 const MIN_PHOTO_WIDTH = 600;
 
@@ -244,6 +244,24 @@ export class PlaceLookupService {
     if (cached) return cached;
 
     const data = await this.geoapify(`/v1/geocode/search?${params}`);
+    const results = toDestinationCandidates(data?.results || []);
+    this.toCache(cacheKey, results);
+    return results;
+  }
+
+  /**
+   * Like searchDestinations, for text still being typed (Geoapify autocomplete, 1 credit;
+   * cached for an hour and shared by all users).
+   */
+  async autocompleteDestinations(query: string): Promise<DestinationCandidate[]> {
+    const q = String(query || '').trim().toLowerCase();
+    if (q.length < 3 || q.length > 100) return [];
+    const params = new URLSearchParams({ text: q, limit: '8', format: 'json', lang: 'en' });
+    const cacheKey = `da:${params.toString()}`;
+    const cached = this.fromCache(cacheKey);
+    if (cached) return cached;
+
+    const data = await this.geoapify(`/v1/geocode/autocomplete?${params}`);
     const results = toDestinationCandidates(data?.results || []);
     this.toCache(cacheKey, results);
     return results;

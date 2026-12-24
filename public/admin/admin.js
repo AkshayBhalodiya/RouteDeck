@@ -187,9 +187,11 @@ function renderDestinations() {
       (show !== 'auto' || d.autoAdded) &&
       (show !== 'review' || (d.autoAdded && !d.reviewedAt)),
   );
+  // Auto-added lists: the most used first, so the ones people actually open get checked first.
+  if (show) rows.sort((a, b) => demand(b) - demand(a));
   const toReview = destinationsCache.filter((d) => d.autoAdded && !d.reviewedAt).length;
   const reviewOpt = document.querySelector('#filter-destinations-source option[value="review"]');
-  if (reviewOpt) reviewOpt.textContent = `Auto-added, to review (${toReview})`;
+  if (reviewOpt) reviewOpt.textContent = `Auto-added, to review: ${toReview} (most used first)`;
   $('destinations-body').innerHTML = rows.length
     ? rows
         .map(
@@ -221,12 +223,18 @@ function autoAddedBadge(d) {
     : ' <span class="badge badge-warning" title="Added by app search. Users can already see it and its places. Check them, then press Mark reviewed.">Auto-added, to review</span>';
 }
 
+/** How much app users use a destination: opens, plus trips planned for it (worth more). */
+function demand(d) {
+  return (d.viewCount || 0) + 5 * (d.tripCount || 0);
+}
+
 function autoFillNote(d) {
   const f = d.autoFill;
-  if (!d.autoAdded || !f) return '';
-  const parts = [`${f.added || 0} places added`];
-  if (f.failed) parts.push(`${f.failed} failed`);
-  if (f.pending?.length) parts.push(`${f.pending.length} still to add`);
+  if (!d.autoAdded) return '';
+  const parts = [`${f?.added || 0} places added`];
+  if (!f?.finishedAt) parts.push('still adding');
+  parts.push(`${d.viewCount || 0} opens`, `${d.tripCount || 0} trips`);
+  if (f?.failed) parts.push(`${f.failed} failed`);
   return `<br/><small style="color:var(--muted)">${escapeHtml(parts.join(', '))}</small>`;
 }
 
