@@ -10,6 +10,7 @@ import { Place, PlaceDocument } from '../../database/schemas/place.schema';
 import { SavedItem } from '../../database/schemas/saved-item.schema';
 import {
   DestinationCandidate,
+  GuideListing,
   NearbySuggestion,
   PLACE_LOOKUP_ATTRIBUTION,
   PlaceLookupService,
@@ -21,6 +22,7 @@ import { DestinationsService } from './destinations.service';
 import { destinationCredit } from './free-photos.service';
 import { AUTO_FILL_VERSION, isFillDone } from './fill-status';
 import { chooseCities } from './state-cities';
+import { chooseWithGuide, GUIDE_RADIUS_M, GuideItem, matchListing, metres, PlaceChoice, trustPositions } from './guide-places';
 
 export { AUTO_FILL_VERSION, isFillDone };
 
@@ -343,16 +345,27 @@ export class DestinationDiscoveryService {
         .lean()
         .exec();
       if (claimed) {
-        let picked: string[] = [];
+        let picked: (string | { guide: GuideItem })[] = [];
         let hidden = 0;
         try {
           const existing = await this.quickAdd.existingPlaces(destinationId);
-          const found = await this.findPlaces(dest);
-          const scores = await this.lookup.popularity(found.map((f) => f.wikidata || '').filter(Boolean));
-          const chosen = choosePopular(found, scores);
-          picked = chosen.filter((s) => !findExisting(s, existing)).map((s) => s.placeId);
-          // Only when popularity could be checked: never hide places on a Wikidata outage.
-          if (scores.size) hidden = await this.hideUnpicked(destinationId, chosen);
+          // A town's travel guide lists what travellers go to see; a state's lists towns, not sights.
+          const [found, listings] = await Promise.all([
+            this.findPlaces(dest),
+            BOUNDARY_TYPES.has(dest.type) ? Promise.resolve(null) : this.lookup.guideListings(dest.name),
+          ]);
+          const guide = listings?.length ? await this.guidePlaces(dest, found, listings) : null;
+          const scores = await this.lookup.popularity(
+            [...found.map((f) => f.wikidata), ...(guide || []).map((g) => g.wikidata)].filter(Boolean) as string[],
+          );
+          const chosen = guide?.length
+            ? chooseWithGuide(guide, scores.size ? choosePopular(found, scores, AUTO_FILL_TARGET, AUTO_FILL_MIN - guide.length) : [], scores, AUTO_FILL_TARGET)
+            : choosePopular(found, scores).map(toChoice);
+          picked = chosen
+            .filter((c) => !findExisting({ ...c, placeId: c.placeId || guideKey(c.name) }, existing))
+            .map((c) => (c.guide ? { guide: c.guide } : (c.placeId as string)));
+          // Only when popularity or the guide could be checked: never hide places on an outage.
+          if (scores.size || guide?.length) hidden = await this.hideUnpicked(destinationId, chosen);
         } catch (err) {
           this.logger.warn(`Could not find places for ${dest.name}: ${(err as Error).message}`);
         }
@@ -379,9 +392,13 @@ export class DestinationDiscoveryService {
             .select('autoFill.pending')
             .lean()
             .exec();
-          const placeId = before?.autoFill?.pending?.[0];
-          if (!placeId) return;
-          const r = await this.quickAdd.addOne(dest, placeId, existing, undefined, PlacePublishState.PUBLISHED);
+          const next: string | { guide: GuideItem } | undefined = before?.autoFill?.pending?.[0];
+          if (!next) return;
+          const placeId = typeof next === 'string' ? next : next.guide.name;
+          const r =
+            typeof next === 'string'
+              ? await this.quickAdd.addOne(dest, next, existing, undefined, PlacePublishState.PUBLISHED)
+              : await this.quickAdd.addFromGuide(dest, next.guide, guideKey(next.guide.name), existing, PlacePublishState.PUBLISHED);
           await this.destinationModel.updateOne({ _id: destinationId }, { $inc: { [`autoFill.${r.status}`]: 1 } });
           if (r.status === 'failed') this.logger.warn(`Auto-fill of ${dest.name}: ${placeId} failed: ${r.reason}`);
         }
@@ -402,11 +419,11 @@ export class DestinationDiscoveryService {
    * they go back to Draft (admin can publish them again). Places the team added or edited,
    * or that a user saved or put in a trip, are never touched. Returns how many were hidden.
    */
-  private async hideUnpicked(destinationId: string, chosen: NearbySuggestion[]): Promise<number> {
+  private async hideUnpicked(destinationId: string, chosen: PlaceChoice[]): Promise<number> {
     const auto: any[] = await this.placeModel
       .find({
         destinationId,
-        provider: 'geoapify',
+        provider: { $in: ['geoapify', 'wikivoyage'] },
         publishState: PlacePublishState.PUBLISHED,
         $and: [
           { $or: [{ createdBy: null }, { createdBy: { $exists: false } }] },
@@ -416,11 +433,12 @@ export class DestinationDiscoveryService {
       .select('name location providerPlaceId')
       .lean()
       .exec();
-    const keepIds = new Set(chosen.map((c) => c.placeId));
+    const keep = chosen.map((c) => ({ ...c, placeId: c.placeId || guideKey(c.name) }));
+    const keepIds = new Set(keep.map((c) => c.placeId));
     const drop = auto.filter(
       (p) =>
         !(p.providerPlaceId && keepIds.has(p.providerPlaceId)) &&
-        !chosen.some((c) => findExisting(c, [p])),
+        !keep.some((c) => findExisting(c, [p])),
     );
     if (!drop.length) return 0;
     const ids = drop.map((p) => String(p._id));
@@ -455,6 +473,42 @@ export class DestinationDiscoveryService {
       ),
     );
     return mergeSuggestions(lists);
+  }
+
+  /**
+   * The places the destination's Wikivoyage guide lists under See and Do, each tied to
+   * the map place it is (from the places found, else by name nearby), or kept as a
+   * guide-only place when the map has no such name.
+   */
+  private async guidePlaces(dest: any, found: NearbySuggestion[], listings: GuideListing[]): Promise<PlaceChoice[]> {
+    const near = { name: dest.name, latitude: dest.latitude, longitude: dest.longitude };
+    const picks = await Promise.all(
+      trustPositions(listings, near).map(async (l): Promise<PlaceChoice | null> => {
+        const m = matchListing(l, found);
+        if (m) return { placeId: m.placeId, guide: null, name: m.name, latitude: m.latitude, longitude: m.longitude, wikidata: l.wikidata || m.wikidata || null };
+        // Streets, viewpoints and neighbourhoods aren't in the tourist categories: look the name up.
+        const p = await this.lookup.findPoint(l.name, near, GUIDE_RADIUS_M).catch(() => null);
+        const close = p && (l.latitude === null || l.longitude === null || metresApart(p, l) <= 1_000);
+        if (p && close) return { placeId: p.placeId, guide: null, name: p.name, latitude: p.latitude, longitude: p.longitude, wikidata: l.wikidata };
+        if (l.latitude === null || l.longitude === null) return null;
+        return {
+          placeId: null,
+          guide: { name: l.name, latitude: l.latitude, longitude: l.longitude, section: l.section },
+          name: l.name,
+          latitude: l.latitude,
+          longitude: l.longitude,
+          wikidata: l.wikidata,
+        };
+      }),
+    );
+    const out: PlaceChoice[] = [];
+    for (const c of picks) {
+      if (!c) continue;
+      // Two listings can be one map place ("Gun Hill" and "Gun Hill Point").
+      if (c.placeId && out.some((o) => o.placeId === c.placeId)) continue;
+      out.push(c);
+    }
+    return out;
   }
 
   /** Admin: mark an auto-added destination as checked. */
@@ -552,4 +606,17 @@ function slugify(text: string) {
     .trim()
     .replace(/[^a-z0-9]+/g, '-')
     .replace(/^-+|-+$/g, '');
+}
+
+function toChoice(s: NearbySuggestion): PlaceChoice {
+  return { placeId: s.placeId, guide: null, name: s.name, latitude: s.latitude, longitude: s.longitude, wikidata: s.wikidata || null };
+}
+
+/** providerPlaceId of a place added from the travel guide. */
+export function guideKey(name: string) {
+  return `wikivoyage:${slugify(name)}`;
+}
+
+function metresApart(a: { latitude: number; longitude: number }, b: { latitude: number | null; longitude: number | null }) {
+  return metres(a.latitude, a.longitude, b.latitude as number, b.longitude as number);
 }
