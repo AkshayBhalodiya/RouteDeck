@@ -291,6 +291,18 @@ export class PlaceLookupService {
 
   constructor(private readonly config: ConfigService) {}
 
+  /**
+   * Geoapify filter for the countries the app covers (DESTINATION_COUNTRIES, default India).
+   * Without it "Delhi" finds only towns in the USA and "Goa" finds nothing.
+   */
+  private countryFilter(): Record<string, string> {
+    const codes = String(this.config.get<string>('placeLookup.destinationCountries') ?? '')
+      .split(',')
+      .map((c) => c.trim().toLowerCase())
+      .filter((c) => /^[a-z]{2}$/.test(c));
+    return codes.length ? { filter: `countrycode:${codes.join(',')}` } : {};
+  }
+
   private get userAgent(): string {
     const contact = String(this.config.get<string>('wikimedia.contact') || '').trim();
     const appUrl = String(this.config.get<string>('appUrl') || '').trim();
@@ -349,7 +361,7 @@ export class PlaceLookupService {
     const q = String(query || '').trim();
     if (q.length < 2) throw new BadRequestException('Type at least 2 letters of the destination name');
     if (q.length > 100) throw new BadRequestException('The destination name is too long');
-    const params = new URLSearchParams({ text: q, limit: '10', format: 'json', lang: 'en' });
+    const params = new URLSearchParams({ text: q, limit: '10', format: 'json', lang: 'en', ...this.countryFilter() });
     const cacheKey = `ds:${params.toString().toLowerCase()}`;
     const cached = this.fromCache(cacheKey);
     if (cached) return cached;
@@ -367,7 +379,7 @@ export class PlaceLookupService {
   async autocompleteDestinations(query: string): Promise<DestinationCandidate[]> {
     const q = String(query || '').trim().toLowerCase();
     if (q.length < 3 || q.length > 100) return [];
-    const params = new URLSearchParams({ text: q, limit: '8', format: 'json', lang: 'en' });
+    const params = new URLSearchParams({ text: q, limit: '8', format: 'json', lang: 'en', ...this.countryFilter() });
     const cacheKey = `da:${params.toString()}`;
     const cached = this.fromCache(cacheKey);
     if (cached) return cached;

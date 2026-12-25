@@ -39,6 +39,8 @@ export default () => ({
   placeLookup: {
     // Admin "Fetch details" in the place editor (https://www.geoapify.com, free plan: 3,000 credits/day).
     geoapifyApiKey: (process.env.GEOAPIFY_API_KEY || '').trim(),
+    // Countries new destinations come from, as ISO codes ("in", or "in,np"). Empty: anywhere.
+    destinationCountries: (process.env.DESTINATION_COUNTRIES ?? 'in').trim().toLowerCase(),
   },
   wikimedia: {
     // Contact shown to Wikimedia in the User-Agent of Wikipedia requests (a URL or email).
