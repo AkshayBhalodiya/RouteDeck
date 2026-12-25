@@ -10,18 +10,20 @@ import { Place, PlaceDocument } from '../../database/schemas/place.schema';
 import { SavedItem } from '../../database/schemas/saved-item.schema';
 import {
   DestinationCandidate,
+  GuideCity,
   GuideListing,
   NearbySuggestion,
   PLACE_LOOKUP_ATTRIBUTION,
   PlaceLookupService,
   SuggestionGroup,
+  TownCandidate,
   cleanWikiExtract,
 } from '../../integrations/place-lookup/place-lookup.service';
 import { findExisting, QuickAddPlacesService } from '../admin/quick-add-places.service';
 import { DestinationsService } from './destinations.service';
 import { destinationCredit } from './free-photos.service';
 import { AUTO_FILL_VERSION, isFillDone } from './fill-status';
-import { chooseCities } from './state-cities';
+import { chooseCities, townKey, withGuideCities } from './state-cities';
 import { chooseWithGuide, GUIDE_RADIUS_M, GuideItem, matchListing, metres, PlaceChoice, trustPositions } from './guide-places';
 
 export { AUTO_FILL_VERSION, isFillDone };
@@ -41,6 +43,10 @@ const FILL_BUDGET_MS = 6_000;
 const FILL_PARALLEL = 5;
 /** Two destinations with the same name this close are the same one. */
 const SAME_DESTINATION_KM = 30;
+/** Rules for picking a state's cities. v2: the state's travel guide's city list comes first. */
+export const CITIES_FILL_VERSION = 2;
+/** A map town this close to the point a state guide gives for a city is that city. */
+const GUIDE_CITY_RADIUS_M = 20_000;
 
 export interface AutoFillStatus {
   added: number;
@@ -245,11 +251,16 @@ export class DestinationDiscoveryService {
     const state: any = await this.destinationModel.findById(stateId).lean().exec();
     if (!state || state.status !== EntityStatus.ACTIVE) throw new NotFoundException('Destination not found');
     if (state.type !== 'STATE') throw new BadRequestException('Only a state has cities');
-    if (state.citiesFill) return this.citiesResult(stateId);
+    // Picked under older rules (no travel-guide list): picked again once, keeping every city.
+    const repick = !!state.citiesFill?.finishedAt && (state.citiesFill.v || 1) < CITIES_FILL_VERSION;
+    if (state.citiesFill && !repick) return this.citiesResult(stateId);
 
     // Claim the work so two calls don't both add cities.
     const claimed = await this.destinationModel
-      .findOneAndUpdate({ _id: stateId, citiesFill: null }, { $set: { citiesFill: { startedAt: new Date(), finishedAt: null } } })
+      .findOneAndUpdate(
+        repick ? { _id: stateId, 'citiesFill.startedAt': state.citiesFill.startedAt, 'citiesFill.v': state.citiesFill.v ?? null } : { _id: stateId, citiesFill: null },
+        { $set: { citiesFill: { v: CITIES_FILL_VERSION, startedAt: new Date(), finishedAt: null } } },
+      )
       .exec();
     if (!claimed) return this.citiesResult(stateId);
 
@@ -261,7 +272,16 @@ export class DestinationDiscoveryService {
       const towns = await this.lookup.townsIn(boundaryId, state);
       const signals = await this.lookup.travelSignals(towns.map((t) => t.wikidata || ''));
       if (towns.length && !signals.size) throw new Error('Wikidata could not be reached');
-      const chosen = chooseCities(towns, signals);
+      // The state's travel guide names the cities travellers go to; the boundary search alone
+      // returns up to 200 towns near the middle of the state and can miss far ones (Jaisalmer).
+      const guideCities = await this.lookup.stateGuideCities(state.name);
+      if (guideCities === null) throw new Error('Wikivoyage could not be reached');
+      const guide = await this.guideTowns(guideCities, towns, state);
+      const chosen = withGuideCities(guide, chooseCities(towns, signals));
+      // Cities picked before keep their place in the state, after the ones picked now.
+      if (repick) {
+        await this.destinationModel.updateMany({ parentDestinationId: stateId, stateRank: { $ne: null } }, { $inc: { stateRank: 100 } });
+      }
       await Promise.all(
         chosen.map(async (t, i) => {
           const c: DestinationCandidate = {
@@ -289,7 +309,10 @@ export class DestinationDiscoveryService {
           added++;
         }),
       );
-      await this.destinationModel.updateOne({ _id: stateId }, { $set: { citiesFill: { startedAt: claimed.get('citiesFill')?.startedAt, finishedAt: new Date(), added, linked } } });
+      await this.destinationModel.updateOne(
+        { _id: stateId },
+        { $set: { citiesFill: { v: CITIES_FILL_VERSION, startedAt: claimed.get('citiesFill')?.startedAt, finishedAt: new Date(), added, linked, guide: guide.length } } },
+      );
       this.logger.log(`Cities of ${state.name}: added ${added}, linked ${linked}`);
     } catch (err) {
       // Let the next open try again.
@@ -297,6 +320,34 @@ export class DestinationDiscoveryService {
       await this.destinationModel.updateOne({ _id: stateId }, { $set: { citiesFill: null } });
     }
     return this.citiesResult(stateId);
+  }
+
+  /**
+   * The travel guide's cities as towns: the boundary search's own town when it has the same
+   * name or Wikidata id, else a map search for the name inside the state (1 credit each),
+   * taking the town with that name or the one nearest the guide's point. Guide order kept.
+   */
+  private async guideTowns(guide: GuideCity[], towns: TownCandidate[], state: any): Promise<TownCandidate[]> {
+    const found = await Promise.all(
+      guide.map(async (g): Promise<TownCandidate | null> => {
+        const key = townKey(g.name);
+        const own = towns.find((t) => (g.wikidata && t.wikidata === g.wikidata) || townKey(t.name) === key);
+        if (own) return own;
+        try {
+          const hits = await this.lookup.townsInStateMatching(g.name, state);
+          const near = (h: DestinationCandidate) =>
+            g.latitude !== null && g.longitude !== null ? metres(g.latitude as number, g.longitude as number, h.latitude, h.longitude) : Number.POSITIVE_INFINITY;
+          const hit =
+            hits.find((h) => townKey(h.name) === key) ||
+            hits.filter((h) => near(h) <= GUIDE_CITY_RADIUS_M).sort((a, b) => near(a) - near(b))[0];
+          return hit ? { placeId: hit.placeId, name: g.name, latitude: hit.latitude, longitude: hit.longitude, wikidata: g.wikidata } : null;
+        } catch (err) {
+          this.logger.warn(`Could not place ${g.name} (${state.name}): ${(err as Error).message}`);
+          return null;
+        }
+      }),
+    );
+    return found.filter((t): t is TownCandidate => !!t);
   }
 
   private async citiesResult(stateId: string) {

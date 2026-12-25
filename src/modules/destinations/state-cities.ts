@@ -31,3 +31,32 @@ export function chooseCities(towns: TownCandidate[], signals: Map<string, Travel
     .slice(0, STATE_CITIES_MIN - guided.length);
   return [...guided, ...topUp];
 }
+
+/** Names compared loosely: case, accents and a "(state)" ending don't matter. */
+export function townKey(name: string): string {
+  return String(name || '')
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .replace(/\s*\([^)]*\)\s*$/, '')
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, ' ')
+    .trim();
+}
+
+/**
+ * The state's travel guide's own city list first, in its order, then the best-ranked other
+ * towns until [max]. The guide is written by travellers, so it names Udaipur and Jaisalmer
+ * where population-heavy ranking alone picks district towns. Pure.
+ */
+export function withGuideCities(guide: TownCandidate[], ranked: TownCandidate[], max = STATE_CITIES_MAX): TownCandidate[] {
+  const out: TownCandidate[] = [];
+  const seen = new Set<string>();
+  for (const t of [...guide, ...ranked]) {
+    const keys = [townKey(t.name), t.wikidata ? `wd:${t.wikidata}` : ''].filter(Boolean);
+    if (keys.some((k) => seen.has(k))) continue;
+    keys.forEach((k) => seen.add(k));
+    out.push(t);
+    if (out.length >= max) break;
+  }
+  return out;
+}

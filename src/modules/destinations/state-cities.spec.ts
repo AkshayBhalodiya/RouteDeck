@@ -43,3 +43,58 @@ describe('chooseCities', () => {
     expect(out[0].name).toBe('T19');
   });
 });
+
+import { parseGuideCities } from '../../integrations/place-lookup/place-lookup.service';
+import { townKey, withGuideCities } from './state-cities';
+
+describe('state travel-guide cities', () => {
+  // Shaped like Wikivoyage's Uttarakhand and Rajasthan pages.
+  const wikitext = `==Regions==
+* [[Garhwal]]
+==Cities==
+[[Image:Rishikesh.jpg|right|thumb|The Ganges flowing through Rishikesh]]
+Here are nine of the most notable cities.
+* {{marker|type=city|zoom=15
+| name=[[Dehradun]]
+ |lat=30.32295 | long=78.03168
+| image=
+|wikidata=Q199528}} &mdash; the winter capital
+<!-- capital top, the rest in alphabetic order -->
+
+* {{marker|type=city|zoom=15
+| name=[[Mussoorie]] | alt=The Queen of Hills
+| lat=30.45| long=78.08
+|wikidata=Q668395}} &mdash; famous hill station
+* [[Udaipur (Rajasthan)|Udaipur]] — city of lakes
+* {{marker|type=city|name=Mount Abu|lat=24.59|long=72.71}} — the state's only hill station
+* [[Dehradun]] — listed twice
+==Other destinations ==
+* {{marker|type=other|name=[[Corbett National Park]]}} — oldest national park
+`;
+
+  it('reads the Cities list in the guide order, with point and Wikidata when given', () => {
+    expect(parseGuideCities(wikitext)).toEqual([
+      { name: 'Dehradun', latitude: 30.32295, longitude: 78.03168, wikidata: 'Q199528' },
+      { name: 'Mussoorie', latitude: 30.45, longitude: 78.08, wikidata: 'Q668395' },
+      { name: 'Udaipur', latitude: null, longitude: null, wikidata: null },
+      { name: 'Mount Abu', latitude: 24.59, longitude: 72.71, wikidata: null },
+    ]);
+  });
+
+  it('finds nothing without a Cities heading', () => {
+    expect(parseGuideCities('==See==\n* [[Fort]]')).toEqual([]);
+  });
+
+  it('puts the guide cities first, then fills with the ranked towns, each once', () => {
+    const t = (name: string, wikidata: string | null) => ({ placeId: `p-${name}`, name, latitude: 0, longitude: 0, wikidata });
+    const guide = [t('Udaipur', 'Q1'), t('Jaisalmer', 'Q2')];
+    const ranked = [t('Jaipur', 'Q3'), t('Udaipur', 'Q1'), t('Tonk', 'Q4'), t('Nagaur', 'Q5')];
+    expect(withGuideCities(guide, ranked, 4).map((x) => x.name)).toEqual(['Udaipur', 'Jaisalmer', 'Jaipur', 'Tonk']);
+  });
+
+  it('compares town names loosely', () => {
+    expect(townKey('Udaipur (Rajasthan)')).toBe('udaipur');
+    expect(townKey('  Mount-Abu ')).toBe('mount abu');
+    expect(townKey('Bhubaneśvar')).toBe('bhubanesvar');
+  });
+});
