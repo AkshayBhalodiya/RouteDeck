@@ -11,6 +11,7 @@ import {
   PlaceLookupService,
   SuggestionGroup,
 } from '../../integrations/place-lookup/place-lookup.service';
+import { guessCategory } from '../destinations/guide-places';
 import { CreatePlaceDto } from '../places/dto/places.dto';
 import { PlacesService } from '../places/places.service';
 
@@ -166,6 +167,50 @@ export class QuickAddPlacesService {
     } catch (err) {
       this.logger.warn(`Quick add of ${placeId} failed: ${errMessage(err)}`);
       return { placeId, status: 'failed', name, reason: errMessage(err) };
+    }
+  }
+
+  /**
+   * Adds a place that the destination's travel guide (Wikivoyage) lists and the map
+   * doesn't have: the guide's name and position, a category from the name, and a
+   * Wikipedia description and photo when an article is found nearby.
+   */
+  async addFromGuide(
+    dest: any,
+    g: { name: string; latitude: number; longitude: number; section: 'see' | 'do' },
+    key: string,
+    existing: any[],
+    publishState: PlacePublishState = PlacePublishState.DRAFT,
+  ): Promise<QuickAddResult> {
+    const match = findExisting({ placeId: key, name: g.name, latitude: g.latitude, longitude: g.longitude }, existing);
+    if (match) return { placeId: key, status: 'skipped', name: g.name, reason: `Already added as "${match.name}"`, existingId: String(match._id) };
+    const wiki = await this.lookup.wikipediaNear(g.name, g.latitude, g.longitude);
+    const body: Record<string, any> = {
+      destinationId: String(dest._id),
+      name: g.name.slice(0, 200),
+      slug: await this.freeSlug(g.name, dest.slug),
+      category: guessCategory(g.name, g.section),
+      description: wiki?.description || undefined,
+      shortDescription: wiki?.shortDescription || undefined,
+      latitude: g.latitude,
+      longitude: g.longitude,
+      media: wiki?.photo ? [{ ...wiki.photo, isCover: true, order: 1 }] : undefined,
+      provider: 'wikivoyage',
+      providerPlaceId: key,
+    };
+    Object.keys(body).forEach((k) => body[k] === undefined && delete body[k]);
+    const notes: string[] = ['Found in the Wikivoyage travel guide; the map has no details for it, so check the position.'];
+    const dropped = await dropInvalid(body);
+    if (dropped.includes('name') || dropped.includes('latitude') || dropped.includes('longitude')) {
+      return { placeId: key, status: 'failed', name: g.name, reason: 'The guide data for this place did not pass the checks' };
+    }
+    try {
+      const created = await this.createWithFallback(body, undefined, notes, publishState);
+      existing.push({ _id: created.id, name: created.name, providerPlaceId: key, location: { coordinates: [g.longitude, g.latitude] } });
+      return { placeId: key, status: 'added', id: created.id, name: created.name, slug: created.slug, filled: [], notes };
+    } catch (err) {
+      this.logger.warn(`Guide add of ${g.name} failed: ${errMessage(err)}`);
+      return { placeId: key, status: 'failed', name: g.name, reason: errMessage(err) };
     }
   }
 

@@ -1953,6 +1953,8 @@ describe('RouteDeck Backend End-to-End Tests (MongoDB)', () => {
     let keySpy: jest.SpyInstance;
     let newId = '';
     let geocodeCalls = 0;
+    // The city's Wikivoyage guide; none until the guide test.
+    let guideText = '';
 
     const json = (body: any) =>
       ({ ok: true, status: 200, json: async () => body }) as unknown as Response;
@@ -1962,6 +1964,13 @@ describe('RouteDeck Backend End-to-End Tests (MongoDB)', () => {
       keySpy = jest.spyOn(PlaceLookupService.prototype as any, 'apiKey', 'get').mockReturnValue('e2e-key');
       fetchSpy = jest.spyOn(global, 'fetch').mockImplementation(async (input: any) => {
         const url = new URL(String(input));
+        if (url.host === 'api.geoapify.com' && url.pathname === '/v1/geocode/search' && url.searchParams.get('text')!.startsWith('Lake Walk')) {
+          return json({ results: [{ result_type: 'street', place_id: 'e2e-lake-walk', name: `Lake Walk ${runId}`, lat: 26.92, lon: 70.91 }] });
+        }
+        if (url.host === 'en.wikivoyage.org') {
+          if (guideText && url.searchParams.get('page') === cityName) return json({ parse: { title: cityName, wikitext: guideText } });
+          return json({ error: { code: 'missingtitle' } });
+        }
         if (url.host === 'api.geoapify.com' && ['/v1/geocode/search', '/v1/geocode/autocomplete'].includes(url.pathname)) {
           geocodeCalls++;
           return json({
@@ -1989,6 +1998,9 @@ describe('RouteDeck Backend End-to-End Tests (MongoDB)', () => {
         }
         if (url.host === 'api.geoapify.com' && url.pathname === '/v2/place-details') {
           const id = url.searchParams.get('id')!;
+          if (id === 'e2e-lake-walk') {
+            return json({ features: [{ properties: { feature_type: 'details', place_id: id, name: `Lake Walk ${runId}`, lat: 26.92, lon: 70.91, categories: ['highway'] } }] });
+          }
           const i = Number(id.split('-').pop());
           return json({
             features: [{
@@ -2166,6 +2178,41 @@ describe('RouteDeck Backend End-to-End Tests (MongoDB)', () => {
       expect(hidden?.publishState).toBe('DRAFT');
     });
 
+    it('With a travel guide, its places come first: map places, streets found by name, and guide-only places', async () => {
+      guideText = [
+        '== See ==',
+        `* {{see | name=${sightName(3)} | lat=26.913 | long=70.9 | content=On the map, but not well known.}}`,
+        `* {{see | name=Lake Walk ${runId} | lat= | long= | content=A street, so not among the sights on the map.}}`,
+        `* {{see | name=Sunset Point ${runId} | lat=26.95 | long=70.95 | content=Not on the map at all.}}`,
+        '* {{see | name=Far Away Fort | lat=28.5 | long=75.5 }}',
+        '== Do ==',
+        '* {{do | name=Desert Camel Tours | lat=26.91 | long=70.91 }}',
+        '== Sleep ==',
+        '* {{sleep | name=Some Hotel | lat=26.91 | long=70.91 }}',
+      ].join('\n');
+      app.get(PlaceLookupService).clearCache();
+      const started = new Date(Date.now() - 3_600_000);
+      await connection.collection('destinations').updateOne({ _id: newId as any }, {
+        $set: { autoFill: { v: 3, pending: [], added: 0, skipped: 0, failed: 0, startedAt: started, finishedAt: started } },
+      });
+
+      const fill = await request(app.getHttpServer()).post(`/api/v1/destinations/${newId}/auto-fill`).expect(200);
+      expect(fill.body.data).toEqual({ added: 3, skipped: 0, failed: 0, remaining: 0, done: true });
+      const after = await request(app.getHttpServer()).get(`/api/v1/destinations/${newId}`).expect(200);
+      const names = after.body.data.relatedPlaces.map((p: any) => p.name);
+      // The guide's 3, the map's 4 in 3+ languages, and the two the team or users kept.
+      expect(names).toHaveLength(9);
+      expect(names).toEqual(expect.arrayContaining([sightName(3), `Lake Walk ${runId}`, `Sunset Point ${runId}`, ...[0, 2, 10, 20].map(sightName)]));
+      // The less known map places (1 and 11) aren't needed now: hidden as Draft.
+      expect(names).not.toContain(sightName(1));
+      expect(names).not.toContain(sightName(11));
+      expect(names.join()).not.toMatch(/Far Away Fort|Camel Tours|Some Hotel/);
+      const sunset = await connection.collection('places').findOne({ destinationId: newId, name: `Sunset Point ${runId}` });
+      expect(sunset).toMatchObject({ provider: 'wikivoyage', providerPlaceId: `wikivoyage:sunset-point-${runId}`, category: 'NATURE_PARK', publishState: 'PUBLISHED' });
+      const walk = await connection.collection('places').findOne({ destinationId: newId, name: `Lake Walk ${runId}` });
+      expect(walk).toMatchObject({ provider: 'geoapify', providerPlaceId: 'e2e-lake-walk' });
+    });
+
     it('A phone code is refused as a country code', async () => {
       const bad = await request(app.getHttpServer())
         .post('/api/v1/admin/destinations')
@@ -2178,7 +2225,7 @@ describe('RouteDeck Backend End-to-End Tests (MongoDB)', () => {
     it('Admin sees it as auto-added, can mark it reviewed, and can hide it', async () => {
       const list = await request(app.getHttpServer()).get(`/api/v1/admin/destinations?q=${cityName}`).set(admin()).expect(200);
       expect(list.body.data[0]).toMatchObject({ id: newId, autoAdded: true, reviewedAt: null, addedByUserId: null, tripCount: 0 });
-      expect(list.body.data[0].autoFill).toMatchObject({ v: 3, added: 0, hidden: 1 });
+      expect(list.body.data[0].autoFill).toMatchObject({ v: 4, added: 3, hidden: 2 });
       expect(list.body.data[0].viewCount).toBeGreaterThanOrEqual(1);
 
       await request(app.getHttpServer()).post(`/api/v1/admin/destinations/${newId}/review`).set(user()).expect(403);

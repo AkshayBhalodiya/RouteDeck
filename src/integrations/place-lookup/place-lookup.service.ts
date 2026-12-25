@@ -25,6 +25,7 @@ import { parseOsmOpeningHours } from './osm-opening-hours';
 const GEOAPIFY = 'https://api.geoapify.com';
 const WIKI_API = 'https://en.wikipedia.org/w/api.php';
 const WIKIDATA_API = 'https://www.wikidata.org/w/api.php';
+const WIKIVOYAGE_API = 'https://en.wikivoyage.org/w/api.php';
 /**
  * Wikimedia asks every client for a User-Agent with a way to contact the operator;
  * without one the API treats us as unidentified (10 requests a minute).
@@ -109,6 +110,8 @@ export const SUGGESTION_GROUPS = {
 export type SuggestionGroup = keyof typeof SUGGESTION_GROUPS;
 
 const SUGGESTION_LIMIT = 60;
+/** Geocoding results that are a whole area, never a sight. */
+const AREA_RESULT_TYPES = new Set(['city', 'county', 'state', 'country', 'postcode', 'district']);
 const SUGGESTION_RADIUS_M: Record<string, number> = {
   CITY: 15_000,
   ISLAND: 30_000,
@@ -159,6 +162,24 @@ export interface DriveRoute {
   minutes: number;
   km: number;
   path: { latitude: number; longitude: number }[];
+}
+
+/** A sight or activity from a Wikivoyage city guide ("See" and "Do" lists), in the guide's order. */
+export interface GuideListing {
+  name: string;
+  alt: string | null;
+  latitude: number | null;
+  longitude: number | null;
+  wikidata: string | null;
+  section: 'see' | 'do';
+}
+
+/** A named point found by geocoding (a street, viewpoint or neighbourhood counts too). */
+export interface FoundPoint {
+  placeId: string;
+  name: string;
+  latitude: number;
+  longitude: number;
 }
 
 /** Wikipedia languages and whether Wikivoyage (the travel guide) has an article. */
@@ -459,6 +480,75 @@ export class PlaceLookupService {
       }
     }
     return out;
+  }
+
+  // ==================== WIKIVOYAGE CITY GUIDE ====================
+
+  /**
+   * The sights and activities a Wikivoyage city guide lists (free, cached for an hour):
+   * what travellers who wrote the guide go to see. [] when there is no guide for the name;
+   * null when Wikivoyage could not be reached.
+   */
+  async guideListings(title: string): Promise<GuideListing[] | null> {
+    const name = String(title || '').trim();
+    if (!name) return [];
+    const cacheKey = `wv:${name.toLowerCase()}`;
+    const cached = this.fromCache(cacheKey);
+    if (cached) return cached;
+    try {
+      const qs = new URLSearchParams({ action: 'parse', page: name, prop: 'wikitext', redirects: '1', format: 'json', formatversion: '2' });
+      const res = await fetch(`${WIKIVOYAGE_API}?${qs}`, {
+        headers: { 'User-Agent': this.userAgent, 'Api-User-Agent': this.userAgent, Accept: 'application/json' },
+        signal: AbortSignal.timeout(6000),
+      });
+      if (!res.ok) throw new Error(`Wikivoyage HTTP ${res.status}`);
+      const data: any = await res.json();
+      // "missingtitle": no guide for this name.
+      const out = data?.error ? [] : parseGuideListings(String(data?.parse?.wikitext || ''));
+      this.toCache(cacheKey, out);
+      return out;
+    } catch (err) {
+      this.logger.warn(`Wikivoyage lookup failed: ${(err as Error).message}`);
+      return null;
+    }
+  }
+
+  /**
+   * A named point near a destination whose name matches (Geoapify geocoding, 1 credit,
+   * cached for an hour), for guide places the map lists under no tourist category,
+   * like Mall Road or a viewpoint. Null when nothing close has that name.
+   */
+  async findPoint(name: string, near: { name: string; latitude: number; longitude: number }, radiusM: number): Promise<FoundPoint | null> {
+    const params = new URLSearchParams({
+      text: `${name}, ${near.name}`,
+      filter: `circle:${near.longitude},${near.latitude},${radiusM}`,
+      bias: `proximity:${near.longitude},${near.latitude}`,
+      limit: '5',
+      format: 'json',
+      lang: 'en',
+    });
+    const cacheKey = `fp:${params.toString()}`;
+    const cached = this.fromCache(cacheKey);
+    if (cached !== undefined && cached !== null) return cached === false ? null : cached;
+    const data = await this.geoapify(`/v1/geocode/search?${params}`);
+    const results: any[] = (data?.results || []).filter(
+      (x: any) => x?.place_id && x?.name && typeof x.lat === 'number' && typeof x.lon === 'number' && !AREA_RESULT_TYPES.has(String(x.result_type)),
+    );
+    const title = bestTitle(name, results.map((x) => String(x.name)));
+    const hit = title ? results.find((x) => String(x.name) === title) : null;
+    const out: FoundPoint | null = hit ? { placeId: String(hit.place_id), name: String(hit.name).slice(0, 200), latitude: hit.lat, longitude: hit.lon } : null;
+    this.toCache(cacheKey, out || false);
+    return out;
+  }
+
+  /** Wikipedia description and photo for a place found by name near a point, or null. Never throws. */
+  async wikipediaNear(name: string, latitude: number, longitude: number) {
+    try {
+      return await this.wikipedia(undefined, name, latitude, longitude);
+    } catch (err) {
+      this.logger.warn(`Wikipedia lookup failed: ${(err as Error).message}`);
+      return null;
+    }
   }
 
   // ==================== DRIVE BETWEEN TWO CITIES ====================
@@ -984,4 +1074,87 @@ export function wikidataId(v: unknown): string | null {
 export function wikipediaLanguages(sitelinks: Record<string, unknown> | string[] | null | undefined): number {
   const NOT_WIKIPEDIA = new Set(['commonswiki', 'specieswiki', 'metawiki', 'mediawikiwiki', 'wikidatawiki', 'sourceswiki', 'outreachwiki', 'wikimaniawiki']);
   return (Array.isArray(sitelinks) ? sitelinks : Object.keys(sitelinks || {})).filter((k) => /^[a-z_]+wiki$/.test(k) && !NOT_WIKIPEDIA.has(k)).length;
+}
+
+/** Sights and activities that are businesses or services, not places to visit. */
+const NOT_A_SIGHT = /\b(school|institute|academy|college|university|cafe|caf[eé]|restaurant|hotel|hostel|shop|store|depot|book(s|shop)?|agency|travels|tours|walks|rentals?|hire|bank|atm|hospital|pharmacy)\b/i;
+
+/**
+ * The listings of a Wikivoyage guide's "See" and "Do" sections ({{see}}, {{do}}, and
+ * {{listing}}/{{marker}} inside those sections), in the guide's order. Businesses
+ * (schools, shops, tour companies…) are left out.
+ */
+export function parseGuideListings(wikitext: string): GuideListing[] {
+  const text = String(wikitext || '');
+  const heads = [...text.matchAll(/^==+\s*(.*?)\s*==+\s*$/gm)].map((m) => ({ at: m.index as number, level: (m[0].match(/^=+/) as RegExpMatchArray)[0].length, title: m[1] }));
+  const sectionAt = (pos: number): 'see' | 'do' | null => {
+    // The nearest level-2 heading above the listing decides ("=== Temples ===" under "== See ==").
+    const top = heads.filter((h) => h.at < pos && h.level === 2).pop();
+    const t = (top?.title || '').trim().toLowerCase();
+    return t === 'see' ? 'see' : t === 'do' ? 'do' : null;
+  };
+  const out: GuideListing[] = [];
+  const seen = new Set<string>();
+  for (const m of text.matchAll(/\{\{\s*(see|do|listing|marker)\s*\|/gi)) {
+    const start = m.index as number;
+    let depth = 0;
+    let end = start;
+    while (end < text.length) {
+      if (text.startsWith('{{', end)) {
+        depth++;
+        end += 2;
+      } else if (text.startsWith('}}', end)) {
+        depth--;
+        end += 2;
+        if (depth === 0) break;
+      } else end++;
+    }
+    const kind = m[1].toLowerCase();
+    const section = kind === 'see' || kind === 'do' ? (kind as 'see' | 'do') : sectionAt(start);
+    if (!section) continue;
+    // Top-level fields only: nested templates and links keep their own "|".
+    const body = text.slice(start + 2, end - 2);
+    const fields: Record<string, string> = {};
+    let d = 0;
+    let part = '';
+    const parts: string[] = [];
+    for (let i = 0; i < body.length; i++) {
+      const two = body.slice(i, i + 2);
+      if (two === '{{' || two === '[[') {
+        d++;
+        part += two;
+        i++;
+      } else if (two === '}}' || two === ']]') {
+        d--;
+        part += two;
+        i++;
+      } else if (body[i] === '|' && d === 0) {
+        parts.push(part);
+        part = '';
+      } else part += body[i];
+    }
+    parts.push(part);
+    for (const p of parts.slice(1)) {
+      const eq = p.indexOf('=');
+      if (eq > 0) fields[p.slice(0, eq).trim().toLowerCase()] = p.slice(eq + 1).trim();
+    }
+    const clean = (v?: string) => stripHtml(String(v || '').replace(/\[\[(?:[^|\]]*\|)?([^\]]*)\]\]/g, '$1').replace(/'{2,}/g, '')).trim();
+    const name = clean(fields.name);
+    if (!name || name.length > 120 || NOT_A_SIGHT.test(name)) continue;
+    const key = name.toLowerCase();
+    if (seen.has(key)) continue;
+    seen.add(key);
+    const lat = Number(fields.lat);
+    const lon = Number(fields.long ?? fields.lon);
+    const ok = fields.lat && Number.isFinite(lat) && Number.isFinite(lon) && Math.abs(lat) <= 90 && Math.abs(lon) <= 180 && !(lat === 0 && lon === 0);
+    out.push({
+      name: name.slice(0, 200),
+      alt: clean(fields.alt) || null,
+      latitude: ok ? lat : null,
+      longitude: ok ? lon : null,
+      wikidata: wikidataId(fields.wikidata),
+      section,
+    });
+  }
+  return out;
 }
