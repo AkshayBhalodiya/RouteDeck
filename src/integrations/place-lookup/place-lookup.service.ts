@@ -154,6 +154,13 @@ export interface TownCandidate {
   wikidata: string | null;
 }
 
+/** A road between two cities: drive minutes, km and the road as points. */
+export interface DriveRoute {
+  minutes: number;
+  km: number;
+  path: { latitude: number; longitude: number }[];
+}
+
 /** Wikipedia languages and whether Wikivoyage (the travel guide) has an article. */
 export interface TravelSignal {
   languages: number;
@@ -452,6 +459,37 @@ export class PlaceLookupService {
       }
     }
     return out;
+  }
+
+  // ==================== DRIVE BETWEEN TWO CITIES ====================
+
+  /**
+   * The road between two points (Geoapify Routing, 1 credit, cached for an hour): drive
+   * minutes, km, and the road as up to 120 points, to find stops on the way. Null when
+   * the map can't be reached or has no road.
+   */
+  async drive(from: { latitude: number; longitude: number }, to: { latitude: number; longitude: number }) {
+    const wp = (p: { latitude: number; longitude: number }) => `${p.latitude.toFixed(5)},${p.longitude.toFixed(5)}`;
+    const cacheKey = `r:${wp(from)}|${wp(to)}`;
+    const cached = this.fromCache(cacheKey);
+    if (cached) return cached as DriveRoute;
+    try {
+      const data = await this.geoapify(`/v1/routing?waypoints=${encodeURIComponent(`${wp(from)}|${wp(to)}`)}&mode=drive`);
+      const f = data?.features?.[0];
+      const time = f?.properties?.time;
+      if (typeof time !== 'number') return null;
+      const g = f?.geometry;
+      const lines: number[][][] = g?.type === 'LineString' ? [g.coordinates] : g?.type === 'MultiLineString' ? g.coordinates : [];
+      const all = lines.flat().filter((c) => Array.isArray(c) && typeof c[0] === 'number' && typeof c[1] === 'number');
+      const step = Math.max(1, Math.ceil(all.length / 120));
+      const path = all.filter((_, i) => i % step === 0 || i === all.length - 1).map((c) => ({ latitude: c[1], longitude: c[0] }));
+      const out: DriveRoute = { minutes: Math.round(time / 60), km: Math.round((f.properties.distance || 0) / 1000), path };
+      this.toCache(cacheKey, out);
+      return out;
+    } catch (err) {
+      this.logger.warn(`Drive route lookup failed: ${(err as Error).message}`);
+      return null;
+    }
   }
 
   // ==================== TOWNS IN A STATE ====================

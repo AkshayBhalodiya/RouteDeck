@@ -18,6 +18,13 @@ export interface TripTravel {
   departure?: TravelTicket;
 }
 
+/** One city of a trip across a state, in visiting order. */
+export interface TripCity {
+  destinationId: string;
+  name: string;
+  days: number;
+}
+
 export type TripDocument = Trip & Document<string>;
 
 @Schema({ ...baseSchemaOptions, collection: 'trips' })
@@ -63,6 +70,10 @@ export class Trip {
   /** Start time on day 1 and booked arrival / departure tickets, for the planner. */
   @Prop({ type: Object, default: undefined })
   travel?: TripTravel;
+
+  /** A state trip's cities and days, in order (Mussoorie 2, Kanatal 1, Rishikesh 2). Re-planning keeps them. */
+  @Prop({ type: [Object], default: undefined })
+  cities?: TripCity[];
 
   @Prop({ type: Date, default: null, index: true })
   deletedAt: Date | null;

@@ -1,7 +1,7 @@
-import { Body, Controller, Param, Post } from '@nestjs/common';
+import { Body, Controller, HttpCode, Param, Post } from '@nestjs/common';
 import { ApiBearerAuth, ApiOperation, ApiTags } from '@nestjs/swagger';
 import { CurrentUser, ResponseMessage } from '../../common/decorators';
-import { AutoPlanDto, PlanTripDto } from './dto/planner.dto';
+import { AutoPlanDto, PlanTripDto, RouteSuggestDto } from './dto/planner.dto';
 import { PlannerService } from './planner.service';
 
 @ApiTags('Trip Planner')
@@ -19,6 +19,18 @@ export class PlannerController {
   })
   planTrip(@CurrentUser('id') userId: string, @Body() dto: PlanTripDto) {
     return this.planner.planTrip(userId, dto);
+  }
+
+  @Post('planner/route')
+  @HttpCode(200)
+  @ResponseMessage('Suggested cities')
+  @ApiOperation({
+    summary: 'Suggested cities and days for a trip across a state (rule-based, no AI); nothing is saved',
+    description:
+      'Best-known cities close together, in the order with the least driving, days split by how much there is to see, and the drive between each two (Geoapify road, else estimated). Send cities to get drives and a fair split for the traveller\'s own pick. Pass the result as cities to POST planner/trips.',
+  })
+  suggestRoute(@Body() dto: RouteSuggestDto) {
+    return this.planner.suggestRoute(dto);
   }
 
   @Post('trips/:id/itinerary/auto-plan')

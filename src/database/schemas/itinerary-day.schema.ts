@@ -25,6 +25,13 @@ export class ItineraryDay {
   @Prop({ type: String, default: '' })
   description: string;
 
+  /** A state trip: the city this day is spent in. */
+  @Prop({ type: String, default: null })
+  destinationId?: string | null;
+
+  @Prop({ type: String, default: null })
+  cityName?: string | null;
+
   createdAt?: Date;
   updatedAt?: Date;
 }

@@ -18,6 +18,21 @@ import {
 import { TravelPace } from '../../../common/enums';
 import { TripBudgetDto, TripTravelDto } from '../../trips/dto/trips.dto';
 
+/** A city of a state trip, in visiting order. */
+export class PlanCityDto {
+  @ApiProperty({ example: 'mussoorie-destination-uuid', description: 'A city of the state' })
+  @IsString()
+  @IsNotEmpty()
+  destinationId: string;
+
+  @ApiPropertyOptional({ example: 2, description: 'Days in this city. Left out: a fair share of the trip.' })
+  @IsOptional()
+  @IsInt()
+  @Min(1)
+  @Max(30)
+  days?: number;
+}
+
 /** Traveller preferences. Anything left out comes from the user's saved preferences. */
 export class PlanPreferencesDto {
   @ApiPropertyOptional({
@@ -61,6 +76,42 @@ export class PlanPreferencesDto {
   @ValidateNested()
   @Type(() => TripTravelDto)
   travel?: TripTravelDto;
+
+  @ApiPropertyOptional({
+    type: [PlanCityDto],
+    description:
+      'State trips only: the cities to stay in, in visiting order, with their days (they must add up to the trip). Left out: the cities are picked (best known, close together), ordered as a route and the days split by themselves; auto-plan reuses the trip\'s saved cities. Saved on the trip.',
+  })
+  @IsOptional()
+  @IsArray()
+  @ArrayMaxSize(6)
+  @ValidateNested({ each: true })
+  @Type(() => PlanCityDto)
+  cities?: PlanCityDto[];
+}
+
+/** Suggested cities for a state trip, before it is made. */
+export class RouteSuggestDto {
+  @ApiProperty({ example: 'uttarakhand-destination-uuid', description: 'A state' })
+  @IsString()
+  @IsNotEmpty()
+  destinationId: string;
+
+  @ApiProperty({ example: '2027-01-10' })
+  @IsDateString()
+  startDate: string;
+
+  @ApiProperty({ example: '2027-01-14' })
+  @IsDateString()
+  endDate: string;
+
+  @ApiPropertyOptional({ type: [PlanCityDto], description: 'Cities picked so far: their drives and a fair split of days are returned.' })
+  @IsOptional()
+  @IsArray()
+  @ArrayMaxSize(6)
+  @ValidateNested({ each: true })
+  @Type(() => PlanCityDto)
+  cities?: PlanCityDto[];
 }
 
 export class PlanTripDto extends PlanPreferencesDto {
