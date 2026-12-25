@@ -48,6 +48,7 @@ import {
   NotificationSchema,
 } from './schemas/notification.schema';
 import { PlaceReport, PlaceReportSchema } from './schemas/place-report.schema';
+import { Feedback, FeedbackSchema } from './schemas/feedback.schema';
 import { AuditLog, AuditLogSchema } from './schemas/audit-log.schema';
 import {
   SearchSession,
@@ -78,6 +79,7 @@ const MODELS = [
   { name: AuditLog.name, schema: AuditLogSchema },
   { name: SearchSession.name, schema: SearchSessionSchema },
   { name: PlaceReport.name, schema: PlaceReportSchema },
+  { name: Feedback.name, schema: FeedbackSchema },
   { name: MasterDataItem.name, schema: MasterDataItemSchema },
   { name: MediaFile.name, schema: MediaFileSchema },
 ];

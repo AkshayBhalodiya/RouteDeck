@@ -100,6 +100,11 @@
             User reports
             <span id="nav-reports-count" class="nav-count hidden"></span>
           </button>
+          <button class="nav-btn" data-tab="feedback">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></svg>
+            App feedback
+            <span id="nav-feedback-count" class="nav-count hidden"></span>
+          </button>
         </nav>
 
         <div class="nav-section-label" data-admin-only>Operations</div>
@@ -271,6 +276,33 @@
             </table>
           </div>
           <div class="pager" id="reports-pager"></div>
+        </section>
+
+        <!-- App Feedback Tab -->
+        <section id="tab-feedback" class="tab-panel hidden">
+          <div class="page-header">
+            <div>
+              <h2>App feedback</h2>
+              <p class="page-desc">Feedback and suggestions that app users sent about RouteDeck. Mark ideas you will build as Planned, finished ones as Done, or dismiss them. <span id="feedback-rating-summary"></span></p>
+            </div>
+            <div class="toolbar">
+              <div class="segmented" id="feedback-status-switch" role="tablist" aria-label="Feedback status">
+                <button type="button" class="seg-btn active" data-feedback-status="NEW" role="tab">New</button>
+                <button type="button" class="seg-btn" data-feedback-status="PLANNED" role="tab">Planned</button>
+                <button type="button" class="seg-btn" data-feedback-status="DONE" role="tab">Done</button>
+                <button type="button" class="seg-btn" data-feedback-status="DISMISSED" role="tab">Dismissed</button>
+                <button type="button" class="seg-btn" data-feedback-status="" role="tab">All</button>
+              </div>
+            </div>
+          </div>
+          <div class="quality-bar" id="feedback-type-filter" aria-label="Filter by feedback type"></div>
+          <div class="card card-table table-wrap">
+            <table>
+              <thead><tr><th>Sent</th><th>Type</th><th>Message</th><th>Rating</th><th>From</th><th>Status</th><th>Actions</th></tr></thead>
+              <tbody id="feedback-body"></tbody>
+            </table>
+          </div>
+          <div class="pager" id="feedback-pager"></div>
         </section>
 
         <!-- Master Data Tab -->
@@ -637,6 +669,23 @@
           <textarea id="report-close-note" rows="3" maxlength="1000" placeholder="What was fixed, or why nothing needed fixing"></textarea>
         </div>
         <button type="submit" id="report-close-submit" class="btn btn-primary btn-full">Resolve</button>
+      </form>
+    </div>
+  </div>
+
+  <div id="feedback-note-modal" class="modal-backdrop hidden">
+    <div class="modal" style="max-width: 520px;">
+      <div class="modal-header">
+        <h3 id="feedback-note-title">Mark as planned</h3>
+        <button id="close-feedback-note-modal" class="btn btn-secondary btn-sm">Close</button>
+      </div>
+      <form id="feedback-note-form">
+        <div id="feedback-note-summary" class="report-summary"></div>
+        <div class="form-group">
+          <label for="feedback-note-text">Note (optional, only staff see it)</label>
+          <textarea id="feedback-note-text" rows="3" maxlength="1000" placeholder="When or why"></textarea>
+        </div>
+        <button type="submit" id="feedback-note-submit" class="btn btn-primary btn-full">Save</button>
       </form>
     </div>
   </div>

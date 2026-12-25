@@ -82,6 +82,7 @@ const TAB_TITLES = {
   audit: 'Audit Logs',
   masterdata: 'Master Data',
   reports: 'User Reports',
+  feedback: 'App Feedback',
 };
 
 function applyTheme(theme) {
@@ -115,6 +116,7 @@ function switchTab(tabName) {
   if (tabName === 'audit') loadAuditLogs();
   if (tabName === 'masterdata') loadMasterData();
   if (tabName === 'reports') loadReports();
+  if (tabName === 'feedback') loadFeedback();
 }
 
 async function initSession() {
@@ -157,6 +159,7 @@ async function loadDashboard() {
     $('stat-places-review').textContent = dash.data.placesInReviewCount ?? 0;
     $('stat-places-draft').textContent = dash.data.placesDraftCount ?? 0;
     loadReportCounts();
+    loadFeedbackCounts();
 
     $('dashboard-audit-body').innerHTML = logs.data.length
       ? logs.data
@@ -2170,4 +2173,169 @@ $('report-close-form').addEventListener('submit', async (e) => {
 document.addEventListener('click', (e) => {
   const card = e.target.closest('[data-goto-tab]');
   if (card) switchTab(card.dataset.gotoTab);
+});
+
+// ==================== APP FEEDBACK ====================
+const FEEDBACK_TYPES = {
+  SUGGESTION: 'Suggestion',
+  PROBLEM: 'Problem',
+  PRAISE: 'Praise',
+  OTHER: 'Other',
+};
+const FEEDBACK_STATUS_BADGE = {
+  NEW: ['badge-warning', 'New'],
+  PLANNED: ['badge-info', 'Planned'],
+  DONE: ['badge-success', 'Done'],
+  DISMISSED: ['badge-secondary', 'Dismissed'],
+};
+const FEEDBACK_ACTION_LABELS = { PLANNED: 'Mark as planned', DONE: 'Mark as done', DISMISSED: 'Dismiss feedback' };
+const feedbackQuery = { page: 1, limit: 30, status: 'NEW', type: '' };
+let feedbackCache = [];
+let feedbackMeta = null;
+let feedbackSummary = null;
+let feedbackLoadSeq = 0;
+const feedbackNote = { item: null, status: '' };
+
+async function loadFeedbackCounts() {
+  try {
+    const res = await api(`/admin/feedback/summary?status=${feedbackQuery.status || 'NEW'}`);
+    feedbackSummary = res.data;
+    const fresh = res.data.byStatus.NEW || 0;
+    const badge = $('nav-feedback-count');
+    badge.textContent = fresh;
+    badge.classList.toggle('hidden', !fresh);
+    const r = res.data.rating;
+    $('feedback-rating-summary').textContent = r && r.count ? `Average rating ${r.average} of 5 from ${r.count} ${r.count === 1 ? 'rating' : 'ratings'}.` : '';
+    renderFeedbackTypeFilter();
+  } catch {
+    /* counts are a nicety; the table still loads */
+  }
+}
+
+function renderFeedbackTypeFilter() {
+  const el = $('feedback-type-filter');
+  if (!el || !feedbackSummary) return;
+  const counts = feedbackQuery.status ? feedbackSummary.byType : null;
+  const chip = (type, label) => {
+    const active = feedbackQuery.type === type;
+    const n = counts ? (type ? counts[type] ?? 0 : Object.values(counts).reduce((a, b) => a + b, 0)) : null;
+    return `<button type="button" class="quality-chip ${active ? 'active' : ''}" data-feedback-type="${type}" aria-pressed="${active}">
+      ${escapeHtml(label)}${n !== null ? ` <span class="quality-count">${n}</span>` : ''}</button>`;
+  };
+  el.innerHTML = chip('', 'All types') + Object.entries(FEEDBACK_TYPES).map(([t, label]) => chip(t, label)).join('');
+}
+
+function renderFeedback() {
+  const rows = feedbackCache;
+  $('feedback-body').innerHTML = rows.length
+    ? rows
+        .map((f) => {
+          const id = escapeHtml(f.id);
+          const [cls, label] = FEEDBACK_STATUS_BADGE[f.status] || ['badge-secondary', f.status];
+          const meta = [f.screen, f.appVersion && `v${f.appVersion}`, f.device].filter(Boolean).map(escapeHtml).join(' · ');
+          const handled = f.status !== 'NEW'
+            ? `<small class="report-meta">${escapeHtml(f.handledByEmail || '')}${f.handledAt ? ` · ${escapeHtml(new Date(f.handledAt).toLocaleDateString())}` : ''}</small>${f.adminNote ? `<small class="workflow-note" title="Staff note">${escapeHtml(f.adminNote)}</small>` : ''}`
+            : '';
+          const actions = [];
+          if (f.status !== 'PLANNED' && f.status !== 'DONE') actions.push(`<button class="btn btn-secondary btn-sm" data-feedback-set="PLANNED" data-id="${id}">Planned</button>`);
+          if (f.status !== 'DONE') actions.push(`<button class="btn btn-primary btn-sm" data-feedback-set="DONE" data-id="${id}">Done</button>`);
+          if (f.status === 'NEW') actions.push(`<button class="btn btn-secondary btn-sm" data-feedback-set="DISMISSED" data-id="${id}">Dismiss</button>`);
+          if (f.status !== 'NEW') actions.push(`<button class="btn btn-secondary btn-sm" data-feedback-reopen="${id}">Reopen</button>`);
+          return `<tr>
+            <td style="white-space:nowrap">${escapeHtml(new Date(f.createdAt).toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' }))}</td>
+            <td><span class="badge badge-secondary">${escapeHtml(FEEDBACK_TYPES[f.type] || f.type)}</span></td>
+            <td class="report-message">${escapeHtml(f.message)}${meta ? `<small class="report-meta">${meta}</small>` : ''}</td>
+            <td>${f.rating ? `${'\u2605'.repeat(f.rating)}<span style="color:var(--muted)">${'\u2605'.repeat(5 - f.rating)}</span>` : '<span style="color:var(--muted)">-</span>'}</td>
+            <td>${escapeHtml(f.userName || '')}<small class="report-meta">${escapeHtml(f.userEmail || 'Deleted user')}</small></td>
+            <td><span class="badge ${cls}">${label}</span>${handled}</td>
+            <td class="actions-cell">${actions.join('')}</td>
+          </tr>`;
+        })
+        .join('')
+    : `<tr><td colspan="7" class="empty-state">${feedbackQuery.status === 'NEW' ? 'No new feedback.' : 'No feedback found.'}</td></tr>`;
+  renderPager('feedback-pager', feedbackMeta, (page) => {
+    feedbackQuery.page = page;
+    loadFeedback();
+  });
+}
+
+async function loadFeedback() {
+  const seq = ++feedbackLoadSeq;
+  const params = new URLSearchParams({ page: feedbackQuery.page, limit: feedbackQuery.limit });
+  if (feedbackQuery.status) params.set('status', feedbackQuery.status);
+  if (feedbackQuery.type) params.set('type', feedbackQuery.type);
+  loadFeedbackCounts();
+  try {
+    const res = await api(`/admin/feedback?${params}`);
+    if (seq !== feedbackLoadSeq) return;
+    feedbackCache = res.data;
+    feedbackMeta = res.meta;
+    renderFeedback();
+  } catch (err) {
+    showToast(err.message, true);
+  }
+}
+
+async function setFeedbackStatus(id, status, adminNote) {
+  const body = { status };
+  if (adminNote !== undefined) body.adminNote = adminNote;
+  await api(`/admin/feedback/${id}`, { method: 'PATCH', body: JSON.stringify(body) });
+  const labels = { PLANNED: 'Marked as planned', DONE: 'Marked as done', DISMISSED: 'Feedback dismissed', NEW: 'Feedback reopened' };
+  showToast(labels[status] || 'Feedback updated');
+  loadFeedback();
+}
+
+$('feedback-status-switch').addEventListener('click', (e) => {
+  const btn = e.target.closest('[data-feedback-status]');
+  if (!btn) return;
+  feedbackQuery.status = btn.dataset.feedbackStatus;
+  feedbackQuery.page = 1;
+  document.querySelectorAll('[data-feedback-status]').forEach((b) => b.classList.toggle('active', b === btn));
+  loadFeedback();
+});
+
+$('feedback-type-filter').addEventListener('click', (e) => {
+  const btn = e.target.closest('[data-feedback-type]');
+  if (!btn) return;
+  feedbackQuery.type = btn.dataset.feedbackType;
+  feedbackQuery.page = 1;
+  renderFeedbackTypeFilter();
+  loadFeedback();
+});
+
+$('feedback-body').addEventListener('click', async (e) => {
+  const btn = e.target.closest('button');
+  if (!btn) return;
+  const ds = btn.dataset;
+  const item = feedbackCache.find((f) => f.id === (ds.id || ds.feedbackReopen));
+  if (!item) return;
+  try {
+    if (ds.feedbackReopen) return await setFeedbackStatus(item.id, 'NEW');
+    feedbackNote.item = item;
+    feedbackNote.status = ds.feedbackSet;
+    $('feedback-note-title').textContent = FEEDBACK_ACTION_LABELS[ds.feedbackSet];
+    $('feedback-note-text').value = item.adminNote || '';
+    $('feedback-note-summary').innerHTML = `<strong>${escapeHtml(FEEDBACK_TYPES[item.type] || item.type)}</strong><p>${escapeHtml(item.message)}</p>`;
+    $('feedback-note-modal').classList.remove('hidden');
+    $('feedback-note-text').focus();
+  } catch (err) {
+    showToast(err.message, true);
+  }
+});
+
+$('close-feedback-note-modal').addEventListener('click', () => $('feedback-note-modal').classList.add('hidden'));
+$('feedback-note-form').addEventListener('submit', async (e) => {
+  e.preventDefault();
+  const { item, status } = feedbackNote;
+  if (!item) return;
+  const btn = $('feedback-note-submit');
+  btn.disabled = true;
+  try {
+    await setFeedbackStatus(item.id, status, $('feedback-note-text').value.trim());
+    $('feedback-note-modal').classList.add('hidden');
+  } catch (err) {
+    showToast(err.message, true);
+  } finally {
+    btn.disabled = false;
+  }
 });
