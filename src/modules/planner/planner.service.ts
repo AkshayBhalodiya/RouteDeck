@@ -245,7 +245,7 @@ export class PlannerService {
       })),
       /** Other cities that can be added, best known first. */
       otherCities: all
-        .filter((c) => !chosen.has(c.id) && c.placesCount > 0)
+        .filter((c) => !chosen.has(c.id))
         .sort((a, b) => (a.rank ?? 1e9) - (b.rank ?? 1e9) || b.placesCount - a.placesCount)
         .map(row),
     };

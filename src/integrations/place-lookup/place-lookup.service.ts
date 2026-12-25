@@ -238,6 +238,37 @@ export function toDestinationCandidates(results: any[]): DestinationCandidate[] 
   return out;
 }
 
+/** Map results that are a town or village of [stateName], as CITY candidates, one per name. */
+export function toStateTownCandidates(results: any[], stateName: string): DestinationCandidate[] {
+  const TOWN_TYPES = new Set(['city', 'suburb', 'district', 'county', 'unknown']);
+  const want = stateName.trim().toLowerCase();
+  const out: DestinationCandidate[] = [];
+  const seen = new Set<string>();
+  for (const r of results || []) {
+    if (!TOWN_TYPES.has(String(r?.result_type || '')) || !r.place_id || typeof r.lat !== 'number' || typeof r.lon !== 'number') continue;
+    if (String(r.state || '').trim().toLowerCase() !== want) continue;
+    const countryCode = String(r.country_code || '').toUpperCase();
+    if (!/^[A-Z]{2}$/.test(countryCode)) continue;
+    const name = String(r.city || r.village || r.town || r.suburb || r.hamlet || r.name || r.county || '').trim();
+    if (!name || name.toLowerCase() === want) continue;
+    const key = name.toLowerCase();
+    if (seen.has(key)) continue;
+    seen.add(key);
+    out.push({
+      placeId: String(r.place_id),
+      name: name.slice(0, 200),
+      region: [r.state, r.country].filter(Boolean).join(', '),
+      type: DestinationType.CITY,
+      countryCode,
+      latitude: r.lat,
+      longitude: r.lon,
+      timezone: typeof r.timezone?.name === 'string' ? r.timezone.name : null,
+      state: String(r.state).trim(),
+    });
+  }
+  return out;
+}
+
 export interface LookupCandidate {
   placeId: string;
   name: string;
@@ -345,6 +376,31 @@ export class PlaceLookupService {
     const results = toDestinationCandidates(data?.results || []);
     this.toCache(cacheKey, results);
     return results;
+  }
+
+  /**
+   * Towns and villages inside a state matching what is typed ("Kana" → Kanatal), for adding
+   * a city to a state trip. Geoapify autocomplete in the country, near the state's centre;
+   * only places the map puts in that state. Each comes back as a CITY.
+   */
+  async townsInStateMatching(query: string, state: { name: string; countryCode: string; latitude: number; longitude: number }): Promise<DestinationCandidate[]> {
+    const q = String(query || '').trim();
+    if (q.length < 2 || q.length > 100) return [];
+    const params = new URLSearchParams({
+      text: `${q}, ${state.name}`,
+      filter: `countrycode:${state.countryCode.toLowerCase()}`,
+      bias: `proximity:${state.longitude},${state.latitude}`,
+      limit: '10',
+      format: 'json',
+      lang: 'en',
+    });
+    const cacheKey = `ts:${params.toString()}`;
+    const cached = this.fromCache(cacheKey);
+    if (cached) return cached;
+    const data = await this.geoapify(`/v1/geocode/autocomplete?${params}`);
+    const out = toStateTownCandidates(data?.results || [], state.name);
+    this.toCache(cacheKey, out);
+    return out;
   }
 
   /** A short Wikipedia summary of a destination, or null. Never throws. */
