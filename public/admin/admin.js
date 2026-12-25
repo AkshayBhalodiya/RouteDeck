@@ -915,6 +915,10 @@ function openDestinationModal(dest = null) {
   $('dest-slug').value = dest?.slug || '';
   $('dest-type').value = dest?.type || 'CITY';
   $('dest-country').value = dest?.countryCode || '';
+  const states = destinationsCache.filter((d) => (d.type === 'STATE' || d.type === 'TOURIST_REGION') && d.id !== dest?.id);
+  $('dest-parent').innerHTML = `<option value="">None</option>` + states
+    .map((d) => `<option value="${escapeHtml(d.id)}" ${d.id === dest?.parentDestinationId ? 'selected' : ''}>${escapeHtml(d.name)} (${escapeHtml(d.countryCode)})</option>`)
+    .join('');
   $('dest-lat').value = dest?.latitude ?? '';
   $('dest-lon').value = dest?.longitude ?? '';
   $('dest-tz').value = dest?.timezone || 'UTC';
@@ -1095,6 +1099,7 @@ $('destination-form').addEventListener('submit', async (e) => {
     slug: $('dest-slug').value.trim().toLowerCase(),
     type: $('dest-type').value,
     countryCode: $('dest-country').value.trim().toUpperCase(),
+    parentDestinationId: $('dest-parent').value || null,
     latitude: parseFloat($('dest-lat').value),
     longitude: parseFloat($('dest-lon').value),
     timezone: $('dest-tz').value.trim(),

@@ -1,7 +1,7 @@
 import { BadRequestException, Injectable, Logger, NotFoundException } from '@nestjs/common';
 import { InjectModel } from '@nestjs/mongoose';
 import { Model } from 'mongoose';
-import { EntityStatus, PlacePublishState } from '../../common/enums';
+import { DestinationType, EntityStatus, PlacePublishState } from '../../common/enums';
 import { currencyForCountry } from '../../common/utils/country-currency';
 import { escapeRegex } from '../../common/utils/validation.util';
 import { Destination, DestinationDocument } from '../../database/schemas/destination.schema';
@@ -20,6 +20,7 @@ import { findExisting, QuickAddPlacesService } from '../admin/quick-add-places.s
 import { DestinationsService } from './destinations.service';
 import { destinationCredit } from './free-photos.service';
 import { AUTO_FILL_VERSION, isFillDone } from './fill-status';
+import { chooseCities } from './state-cities';
 
 export { AUTO_FILL_VERSION, isFillDone };
 
@@ -148,7 +149,8 @@ export class DestinationDiscoveryService {
 
   // ==================== CREATE ====================
 
-  private async createFrom(c: DestinationCandidate, userId: string | null) {
+  private async createFrom(c: DestinationCandidate, userId: string | null, extra: Record<string, any> = {}) {
+    const parentDestinationId = extra.parentDestinationId ?? (await this.stateIdFor(c));
     const summary = await this.lookup.destinationSummary(c.name, c.latitude, c.longitude);
     const doc = {
       name: c.name,
@@ -168,6 +170,8 @@ export class DestinationDiscoveryService {
       autoAdded: true,
       addedByUserId: userId,
       providerPlaceId: c.placeId,
+      parentDestinationId,
+      ...extra,
     };
     try {
       const createdDoc = await this.destinationModel.create(doc);
@@ -213,6 +217,98 @@ export class DestinationDiscoveryService {
       docs.find((d) => isSameDestination(d, c)) ||
       null
     );
+  }
+
+  /** The state destination a new city or region belongs in, when we have it. */
+  private async stateIdFor(c: DestinationCandidate): Promise<string | null> {
+    if (!c.state || (c.type !== 'CITY' && c.type !== 'TOURIST_REGION')) return null;
+    const state: any = await this.destinationModel
+      .findOne({ type: 'STATE', countryCode: c.countryCode, name: { $regex: `^${escapeRegex(c.state)}$`, $options: 'i' } })
+      .select('_id')
+      .lean()
+      .exec();
+    return state ? String(state._id) : null;
+  }
+
+  // ==================== CITIES OF A STATE ====================
+
+  /**
+   * Finds the cities travellers visit in a state, once: towns inside the state's boundary
+   * (Geoapify) ranked by Wikivoyage and Wikipedia (free). Each becomes a CITY destination
+   * of the state (auto-added, live at once, its places fill in when opened); cities we
+   * already have are put under the state if they have no state yet. Public; the app calls
+   * it when a state's citiesStatus.done is false. Returns the state's cities.
+   */
+  async fillCities(stateId: string) {
+    const state: any = await this.destinationModel.findById(stateId).lean().exec();
+    if (!state || state.status !== EntityStatus.ACTIVE) throw new NotFoundException('Destination not found');
+    if (state.type !== 'STATE') throw new BadRequestException('Only a state has cities');
+    if (state.citiesFill) return this.citiesResult(stateId);
+
+    // Claim the work so two calls don't both add cities.
+    const claimed = await this.destinationModel
+      .findOneAndUpdate({ _id: stateId, citiesFill: null }, { $set: { citiesFill: { startedAt: new Date(), finishedAt: null } } })
+      .exec();
+    if (!claimed) return this.citiesResult(stateId);
+
+    let added = 0;
+    let linked = 0;
+    try {
+      const boundaryId = state.providerPlaceId || (await this.findStatePlaceId(state));
+      if (!boundaryId) throw new Error('state not found on the map');
+      const towns = await this.lookup.townsIn(boundaryId, state);
+      const signals = await this.lookup.travelSignals(towns.map((t) => t.wikidata || ''));
+      if (towns.length && !signals.size) throw new Error('Wikidata could not be reached');
+      const chosen = chooseCities(towns, signals);
+      await Promise.all(
+        chosen.map(async (t, i) => {
+          const c: DestinationCandidate = {
+            placeId: t.placeId,
+            name: t.name,
+            region: [state.name, state.countryCode === 'IN' ? 'India' : null].filter(Boolean).join(', '),
+            type: DestinationType.CITY,
+            countryCode: state.countryCode,
+            latitude: t.latitude,
+            longitude: t.longitude,
+            timezone: state.timezone || null,
+            state: state.name,
+          };
+          const have = await this.findExistingDestination(c);
+          if (have) {
+            if (String(have._id) === stateId) return;
+            const r = await this.destinationModel.updateOne(
+              { _id: have._id, $or: [{ parentDestinationId: null }, { parentDestinationId: stateId }] },
+              { $set: { parentDestinationId: stateId, stateRank: i + 1 } },
+            );
+            if (r.modifiedCount) linked++;
+            return;
+          }
+          await this.createFrom(c, null, { parentDestinationId: stateId, stateRank: i + 1 });
+          added++;
+        }),
+      );
+      await this.destinationModel.updateOne({ _id: stateId }, { $set: { citiesFill: { startedAt: claimed.get('citiesFill')?.startedAt, finishedAt: new Date(), added, linked } } });
+      this.logger.log(`Cities of ${state.name}: added ${added}, linked ${linked}`);
+    } catch (err) {
+      // Let the next open try again.
+      this.logger.warn(`Could not find cities of ${state.name}: ${(err as Error).message}`);
+      await this.destinationModel.updateOne({ _id: stateId }, { $set: { citiesFill: null } });
+    }
+    return this.citiesResult(stateId);
+  }
+
+  private async citiesResult(stateId: string) {
+    const state: any = await this.destinationModel.findById(stateId).select('citiesFill').lean().exec();
+    return { done: !!state?.citiesFill?.finishedAt, cities: await this.destinations.cities(stateId) };
+  }
+
+  /** Geoapify id of a state the team added by hand (it has none), saved for next time. */
+  private async findStatePlaceId(state: any): Promise<string | null> {
+    const found = await this.lookup.searchDestinations(state.name).catch(() => [] as DestinationCandidate[]);
+    const hit = found.find((c) => c.type === 'STATE' && c.countryCode === state.countryCode && isSameDestination(state, { ...c, type: DestinationType.COUNTRY }));
+    if (!hit) return null;
+    await this.destinationModel.updateOne({ _id: state._id, providerPlaceId: null }, { $set: { providerPlaceId: hit.placeId } });
+    return hit.placeId;
   }
 
   // ==================== FILL WITH PLACES ====================

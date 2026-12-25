@@ -141,6 +141,23 @@ export interface DestinationCandidate {
   latitude: number;
   longitude: number;
   timezone: string | null;
+  /** The state a city or region is in ("Uttarakhand"), when the map says. */
+  state?: string | null;
+}
+
+/** A town or city inside a state, with how well known it is to travellers. */
+export interface TownCandidate {
+  placeId: string;
+  name: string;
+  latitude: number;
+  longitude: number;
+  wikidata: string | null;
+}
+
+/** Wikipedia languages and whether Wikivoyage (the travel guide) has an article. */
+export interface TravelSignal {
+  languages: number;
+  wikivoyage: boolean;
 }
 
 /** Geoapify result types that can be a destination → destination type. */
@@ -187,6 +204,7 @@ export function toDestinationCandidates(results: any[]): DestinationCandidate[] 
       latitude: r.lat,
       longitude: r.lon,
       timezone: typeof r.timezone?.name === 'string' ? r.timezone.name : null,
+      state: type === DestinationType.CITY || type === DestinationType.TOURIST_REGION ? String(r.state || '').trim() || null : null,
     });
   }
   return out;
@@ -395,11 +413,23 @@ export class PlaceLookupService {
    * Ids that fail to load are left out of the map.
    */
   async popularity(ids: string[]): Promise<Map<string, number>> {
-    const out = new Map<string, number>();
+    const links = await this.sitelinks(ids);
+    return new Map([...links].map(([id, keys]) => [id, wikipediaLanguages(keys)]));
+  }
+
+  /** Wikipedia languages and Wikivoyage article for each id (free, cached). Ids that fail are left out. */
+  async travelSignals(ids: string[]): Promise<Map<string, TravelSignal>> {
+    const links = await this.sitelinks(ids);
+    return new Map([...links].map(([id, keys]) => [id, { languages: wikipediaLanguages(keys), wikivoyage: keys.includes('enwikivoyage') }]));
+  }
+
+  /** Wikidata sitelink keys ("enwiki", "enwikivoyage", …) per id; 50 ids per request, cached for an hour. */
+  private async sitelinks(ids: string[]): Promise<Map<string, string[]>> {
+    const out = new Map<string, string[]>();
     const todo: string[] = [];
     for (const id of [...new Set(ids.map(wikidataId).filter(Boolean) as string[])]) {
-      const hit = this.fromCache(`wd:${id}`);
-      if (typeof hit === 'number') out.set(id, hit);
+      const hit = this.fromCache(`wdl:${id}`);
+      if (Array.isArray(hit)) out.set(id, hit);
       else todo.push(id);
     }
     for (let i = 0; i < todo.length; i += 50) {
@@ -413,14 +443,64 @@ export class PlaceLookupService {
         if (!res.ok) throw new Error(`Wikidata HTTP ${res.status}`);
         const data: any = await res.json();
         for (const id of batch) {
-          const n = wikipediaLanguages(data?.entities?.[id]?.sitelinks);
-          out.set(id, n);
-          this.toCache(`wd:${id}`, n);
+          const keys = Object.keys(data?.entities?.[id]?.sitelinks || {});
+          out.set(id, keys);
+          this.toCache(`wdl:${id}`, keys);
         }
       } catch (err) {
         this.logger.warn(`Wikidata popularity lookup failed: ${(err as Error).message}`);
       }
     }
+    return out;
+  }
+
+  // ==================== TOWNS IN A STATE ====================
+
+  /**
+   * Cities and towns inside a state's boundary (Geoapify Places, one request of up to
+   * 200, about 10 credits, cached for an hour). Only ones with a Wikidata link: the
+   * others can't be ranked and are rarely places travellers go to.
+   */
+  async townsIn(statePlaceId: string, near: { latitude: number; longitude: number }): Promise<TownCandidate[]> {
+    // Villages apart: there are thousands, and they would push the towns out of one list.
+    const lists = await Promise.all(
+      ['populated_place.city,populated_place.town', 'populated_place.village'].map((categories, i) =>
+        this.townsOfKind(statePlaceId, near, categories).catch((err) => {
+          if (i === 0) throw err;
+          this.logger.warn(`Villages lookup failed: ${(err as Error).message}`);
+          return [] as TownCandidate[];
+        }),
+      ),
+    );
+    const seen = new Set<string>();
+    return lists.flat().filter((t) => !seen.has(t.wikidata as string) && !!seen.add(t.wikidata as string));
+  }
+
+  private async townsOfKind(statePlaceId: string, near: { latitude: number; longitude: number }, categories: string): Promise<TownCandidate[]> {
+    const params = new URLSearchParams({
+      categories,
+      filter: `place:${statePlaceId}`,
+      bias: `proximity:${near.longitude},${near.latitude}`,
+      conditions: 'named',
+      limit: '200',
+      lang: 'en',
+    });
+    const cacheKey = `t:${params.toString()}`;
+    const cached = this.fromCache(cacheKey);
+    if (cached) return cached;
+    const data = await this.geoapify(`/v2/places?${params}`);
+    const out: TownCandidate[] = [];
+    for (const f of data?.features || []) {
+      const p = f?.properties || {};
+      const raw = p.datasource?.raw || {};
+      const name = String(p.name_international?.en || raw['name:en'] || p.name || '').trim();
+      const latitude = typeof p.lat === 'number' ? p.lat : f?.geometry?.coordinates?.[1];
+      const longitude = typeof p.lon === 'number' ? p.lon : f?.geometry?.coordinates?.[0];
+      const wikidata = wikidataId(p.wiki_and_media?.wikidata || raw.wikidata);
+      if (!name || !p.place_id || !wikidata || typeof latitude !== 'number' || typeof longitude !== 'number') continue;
+      out.push({ placeId: String(p.place_id), name: name.slice(0, 200), latitude, longitude, wikidata });
+    }
+    this.toCache(cacheKey, out);
     return out;
   }
 
@@ -863,7 +943,7 @@ export function wikidataId(v: unknown): string | null {
 }
 
 /** Number of Wikipedia languages in Wikidata sitelinks (not Commons, Wikivoyage, Wikisource and the like). */
-export function wikipediaLanguages(sitelinks: Record<string, unknown> | null | undefined): number {
+export function wikipediaLanguages(sitelinks: Record<string, unknown> | string[] | null | undefined): number {
   const NOT_WIKIPEDIA = new Set(['commonswiki', 'specieswiki', 'metawiki', 'mediawikiwiki', 'wikidatawiki', 'sourceswiki', 'outreachwiki', 'wikimaniawiki']);
-  return Object.keys(sitelinks || {}).filter((k) => /^[a-z_]+wiki$/.test(k) && !NOT_WIKIPEDIA.has(k)).length;
+  return (Array.isArray(sitelinks) ? sitelinks : Object.keys(sitelinks || {})).filter((k) => /^[a-z_]+wiki$/.test(k) && !NOT_WIKIPEDIA.has(k)).length;
 }

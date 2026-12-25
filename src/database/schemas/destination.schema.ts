@@ -107,6 +107,17 @@ export class Destination {
   @Prop({ type: Object, default: null })
   autoFill: Record<string, any> | null;
 
+  /**
+   * A state's cities found by themselves (Geoapify towns ranked by Wikivoyage and Wikipedia):
+   * { startedAt, finishedAt, added, linked }. Null = not looked for yet. Never sent out.
+   */
+  @Prop({ type: Object, default: null })
+  citiesFill: Record<string, any> | null;
+
+  /** Order of a city within its state, best known first (1 = first). Null = not ranked. */
+  @Prop({ type: Number, default: null })
+  stateRank: number | null;
+
   /** Times app users opened it. */
   @Prop({ type: Number, default: 0 })
   viewCount: number;
