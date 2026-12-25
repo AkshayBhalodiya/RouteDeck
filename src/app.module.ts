@@ -19,6 +19,7 @@ import { AuthModule } from './modules/auth/auth.module';
 import { BudgetModule } from './modules/budget/budget.module';
 import { CurrencyModule } from './modules/currency/currency.module';
 import { DestinationsModule } from './modules/destinations/destinations.module';
+import { FeedbackModule } from './modules/feedback/feedback.module';
 import { FlightsModule } from './modules/flights/flights.module';
 import { HealthModule } from './modules/health/health.module';
 import { HotelsModule } from './modules/hotels/hotels.module';
@@ -68,6 +69,7 @@ import { WeatherModule } from './modules/weather/weather.module';
     PreferencesModule,
     DestinationsModule,
     PlacesModule,
+    FeedbackModule,
     MetaModule,
     MediaModule,
     SearchModule,

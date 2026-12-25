@@ -98,6 +98,9 @@ describe('RouteDeck Backend End-to-End Tests (MongoDB)', () => {
         connection.collection('place_reports').deleteMany({
           userId: { $in: [userId, friendId] },
         }),
+        connection.collection('feedback').deleteMany({
+          userId: { $in: [userId, friendId] },
+        }),
         tripId
           ? connection.collection('trips').deleteMany({ _id: tripId as any })
           : Promise.resolve(),
@@ -2401,6 +2404,124 @@ describe('RouteDeck Backend End-to-End Tests (MongoDB)', () => {
       expect(dest.body.data.imageUrl).toBe('https://cdn.example.com/town.jpg');
       expect(dest.body.data.imageCredit).toBeNull();
       expect(dest.body.data.images).toEqual([]);
+    });
+  });
+
+  describe('17. App feedback and suggestions', () => {
+    it('Users send feedback and see its status; staff filter, count, mark it and every step is audited', async () => {
+      const server = app.getHttpServer();
+      await request(server).post('/api/v1/feedback').send({ type: 'SUGGESTION', message: 'Add dark mode' }).expect(401);
+      await request(server)
+        .post('/api/v1/feedback')
+        .set('Authorization', `Bearer ${friendToken}`)
+        .send({ type: 'WISH', message: 'Add dark mode' })
+        .expect(400);
+      await request(server)
+        .post('/api/v1/feedback')
+        .set('Authorization', `Bearer ${friendToken}`)
+        .send({ type: 'SUGGESTION', message: '  a ' })
+        .expect(400);
+      await request(server)
+        .post('/api/v1/feedback')
+        .set('Authorization', `Bearer ${friendToken}`)
+        .send({ type: 'PRAISE', message: 'Love it', rating: 6 })
+        .expect(400);
+
+      const summary = () =>
+        request(server)
+          .get('/api/v1/admin/feedback/summary')
+          .set('Authorization', `Bearer ${editorToken}`)
+          .expect(200)
+          .then((r) => r.body.data);
+      const before = await summary();
+      expect(Object.keys(before.byType)).toEqual(['SUGGESTION', 'PROBLEM', 'PRAISE', 'OTHER']);
+      expect(Object.keys(before.byStatus)).toEqual(['NEW', 'PLANNED', 'DONE', 'DISMISSED']);
+
+      const created = await request(server)
+        .post('/api/v1/feedback')
+        .set('Authorization', `Bearer ${friendToken}`)
+        .send({ type: 'SUGGESTION', message: ' Please add a dark mode ', rating: 4, screen: 'profile', appVersion: '1.0.0 (1)', device: 'Android 15' })
+        .expect(201);
+      expect(created.body.data).toMatchObject({ type: 'SUGGESTION', message: 'Please add a dark mode', rating: 4, status: 'NEW' });
+      expect(created.body.data.adminNote).toBeUndefined();
+      const id = created.body.data.id;
+
+      const after = await summary();
+      expect(after.byType.SUGGESTION).toBe(before.byType.SUGGESTION + 1);
+      expect(after.byStatus.NEW).toBe(before.byStatus.NEW + 1);
+      expect(after.rating.count).toBe(before.rating.count + 1);
+
+      const list = await request(server)
+        .get('/api/v1/admin/feedback?status=NEW&type=SUGGESTION')
+        .set('Authorization', `Bearer ${editorToken}`)
+        .expect(200);
+      expect(list.body.data.find((f: any) => f.id === id)).toMatchObject({
+        userEmail: friendEmail,
+        screen: 'profile',
+        appVersion: '1.0.0 (1)',
+        device: 'Android 15',
+      });
+      list.body.data.forEach((f: any) => expect(f.type).toBe('SUGGESTION'));
+
+      const planned = await request(server)
+        .patch(`/api/v1/admin/feedback/${id}`)
+        .set('Authorization', `Bearer ${editorToken}`)
+        .send({ status: 'PLANNED', adminNote: 'For February' })
+        .expect(200);
+      expect(planned.body.data).toMatchObject({ status: 'PLANNED', adminNote: 'For February' });
+      expect(planned.body.data.handledBy).toBeTruthy();
+
+      const mine = await request(server).get('/api/v1/feedback/mine').set('Authorization', `Bearer ${friendToken}`).expect(200);
+      const own = mine.body.data.find((f: any) => f.id === id);
+      expect(own.status).toBe('PLANNED');
+      expect(own.adminNote).toBeUndefined();
+      const others = await request(server).get('/api/v1/feedback/mine').set('Authorization', `Bearer ${userToken}`).expect(200);
+      expect(others.body.data.find((f: any) => f.id === id)).toBeUndefined();
+
+      const reopened = await request(server)
+        .patch(`/api/v1/admin/feedback/${id}`)
+        .set('Authorization', `Bearer ${editorToken}`)
+        .send({ status: 'NEW' })
+        .expect(200);
+      expect(reopened.body.data).toMatchObject({ status: 'NEW', handledAt: null, handledBy: null });
+      await request(server)
+        .patch(`/api/v1/admin/feedback/${id}`)
+        .set('Authorization', `Bearer ${editorToken}`)
+        .send({ status: 'DONE' })
+        .expect(200);
+
+      const logs = await request(server)
+        .get(`/api/v1/admin/audit-logs?targetType=FEEDBACK&targetId=${id}`)
+        .set('Authorization', `Bearer ${adminToken}`)
+        .expect(200);
+      expect(logs.body.data.map((l: any) => l.action)).toEqual(
+        expect.arrayContaining(['FEEDBACK_PLANNED', 'FEEDBACK_NEW', 'FEEDBACK_DONE']),
+      );
+
+      await request(server).get('/api/v1/admin/feedback').set('Authorization', `Bearer ${userToken}`).expect(403);
+      await request(server)
+        .patch(`/api/v1/admin/feedback/${id}`)
+        .set('Authorization', `Bearer ${editorToken}`)
+        .send({ status: 'FIXED' })
+        .expect(400);
+      await request(server)
+        .patch('/api/v1/admin/feedback/no-such-id')
+        .set('Authorization', `Bearer ${editorToken}`)
+        .send({ status: 'DONE' })
+        .expect(404);
+    });
+
+    it('A user can send at most 5 messages an hour', async () => {
+      const server = app.getHttpServer();
+      const send = () =>
+        request(server)
+          .post('/api/v1/feedback')
+          .set('Authorization', `Bearer ${userToken}`)
+          .send({ type: 'OTHER', message: 'Just testing the limit' });
+      const mine = await request(server).get('/api/v1/feedback/mine').set('Authorization', `Bearer ${userToken}`).expect(200);
+      for (let i = mine.body.meta.total; i < 5; i++) await send().expect(201);
+      const limited = await send().expect(429);
+      expect(limited.body.error?.code ?? limited.body.code).toBe('RATE_LIMITED');
     });
   });
 

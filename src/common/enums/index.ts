@@ -271,6 +271,21 @@ export enum PlaceReportStatus {
   DISMISSED = 'DISMISSED',
 }
 
+/** What an app user's feedback is about. */
+export enum FeedbackType {
+  SUGGESTION = 'SUGGESTION',
+  PROBLEM = 'PROBLEM',
+  PRAISE = 'PRAISE',
+  OTHER = 'OTHER',
+}
+
+export enum FeedbackStatus {
+  NEW = 'NEW',
+  PLANNED = 'PLANNED',
+  DONE = 'DONE',
+  DISMISSED = 'DISMISSED',
+}
+
 export enum ItineraryWarningCode {
   PLACE_CLOSED = 'PLACE_CLOSED',
   TIME_OVERLAP = 'TIME_OVERLAP',
