@@ -9,7 +9,7 @@ import { InjectModel } from '@nestjs/mongoose';
 import { Model } from 'mongoose';
 import { isFillDone } from './fill-status';
 import { buildPaginationMeta } from '../../common/dto/pagination.dto';
-import { EntityStatus, PUBLIC_PLACE_FILTER } from '../../common/enums';
+import { DestinationType, EntityStatus, PUBLIC_PLACE_FILTER } from '../../common/enums';
 import {
   Destination,
   DestinationDocument,
@@ -47,6 +47,9 @@ export class DestinationsService {
     }
     if (query.type) {
       filter.type = query.type;
+    }
+    if (query.parentId) {
+      filter.parentDestinationId = query.parentId;
     }
     if (query.q) {
       filter.name = { $regex: query.q, $options: 'i' };
@@ -124,10 +127,42 @@ export class DestinationsService {
       .limit(20)
       .exec();
 
+    const d: any = destination.toJSON();
+    const [parent, cities] = await Promise.all([
+      d.parentDestinationId
+        ? this.destinationModel.findOne({ _id: d.parentDestinationId, status: EntityStatus.ACTIVE }).select('name slug type countryCode').lean().exec()
+        : null,
+      d.type === DestinationType.STATE ? this.cities(id) : null,
+    ]);
     return {
-      ...toPublicDestination(destination.toJSON()),
+      ...toPublicDestination(d),
+      /** The state (or region) it is in, for "India › Uttarakhand › Mussoorie". */
+      parent: parent ? { id: String((parent as any)._id), name: (parent as any).name, slug: (parent as any).slug, type: (parent as any).type } : null,
+      ...(cities ? { cities, citiesStatus: { done: !!d.citiesFill?.finishedAt } } : {}),
       relatedPlaces: relatedPlaces.map((p) => p.toJSON()),
     };
+  }
+
+  /** A state's live cities, best known first, with how many places each has. */
+  async cities(stateId: string) {
+    const docs: any[] = await this.destinationModel
+      .find({ parentDestinationId: stateId, status: EntityStatus.ACTIVE })
+      .sort({ stateRank: 1, popularityScore: -1, name: 1 })
+      .limit(40)
+      .lean()
+      .exec();
+    // Unranked cities (added by the team) after the ranked ones.
+    docs.sort((a, b) => (a.stateRank ?? 1e9) - (b.stateRank ?? 1e9));
+    const ids = docs.map((x) => String(x._id));
+    const counts: any[] = ids.length
+      ? await this.placeModel.aggregate([{ $match: { destinationId: { $in: ids }, ...PUBLIC_PLACE_FILTER } }, { $group: { _id: '$destinationId', n: { $sum: 1 } } }]).exec()
+      : [];
+    const byId = new Map(counts.map((r) => [String(r._id), r.n]));
+    return docs.map((x) => {
+      const { _id, __v, ...rest } = x;
+      void __v;
+      return { ...toPublicDestination({ id: String(_id), ...rest }), placesCount: byId.get(String(_id)) || 0 };
+    });
   }
 
   /** Counts an app user opening the destination; admin sorts auto-added ones by it. */
@@ -235,7 +270,8 @@ export function cleanSeason(input: SeasonDto | null | undefined): Record<string,
 
 /** What the app may see of a destination: no ids of who added or reviewed it, no work list. */
 export function toPublicDestination(d: Record<string, any>) {
-  const { addedByUserId, reviewedBy, autoFill, viewCount, lastViewedAt, providerPlaceId, ...rest } = d;
+  const { addedByUserId, reviewedBy, autoFill, citiesFill, viewCount, lastViewedAt, providerPlaceId, photoCheckedAt, ...rest } = d;
+  void citiesFill; void photoCheckedAt;
   void addedByUserId; void reviewedBy; void viewCount; void lastViewedAt; void providerPlaceId;
   return {
     ...rest,

@@ -100,6 +100,19 @@ export class DestinationsController {
   }
 
   @Public()
+  @Post(':id/cities')
+  @HttpCode(200)
+  @Throttle({ default: { limit: 60, ttl: 3_600_000 } })
+  @ResponseMessage('Cities of the state')
+  @ApiOperation({
+    summary:
+      'A state\'s cities. The first call for a state finds the cities travellers visit (map towns ranked by Wikivoyage and Wikipedia, free) and adds them; later calls just list them. Call when citiesStatus.done is false',
+  })
+  cities(@Param('id') id: string) {
+    return this.discovery.fillCities(id);
+  }
+
+  @Public()
   @Get(':id')
   @ResponseMessage('Destination retrieved successfully')
   @ApiOperation({ summary: 'Get destination details and related places' })

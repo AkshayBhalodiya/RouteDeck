@@ -33,6 +33,11 @@ export class ListDestinationsQueryDto extends PaginationQueryDto {
   @IsOptional()
   @IsString()
   q?: string;
+
+  @ApiPropertyOptional({ description: 'Only destinations inside this one (the cities of a state)' })
+  @IsOptional()
+  @IsString()
+  parentId?: string;
 }
 
 export class CreateDestinationDto {
