@@ -109,3 +109,31 @@ describe('toStateTownCandidates', () => {
     ]);
   });
 });
+
+import { PlaceLookupService } from './place-lookup.service';
+
+describe('destination search countries', () => {
+  const service = (countries: string) =>
+    new PlaceLookupService({ get: (k: string) => ({ 'placeLookup.geoapifyApiKey': 'k', 'placeLookup.destinationCountries': countries } as any)[k] } as any);
+  const urls: string[] = [];
+  beforeEach(() => {
+    urls.length = 0;
+    jest.spyOn(global, 'fetch').mockImplementation(async (u: any) => {
+      urls.push(String(u));
+      return { ok: true, status: 200, json: async () => ({ results: [] }) } as any;
+    });
+  });
+  afterEach(() => jest.restoreAllMocks());
+
+  it('keeps search and suggestions to the app countries (India by default)', async () => {
+    await service('in').searchDestinations('Goa');
+    await service('in, np').autocompleteDestinations('Delhi');
+    expect(new URL(urls[0]).searchParams.get('filter')).toBe('countrycode:in');
+    expect(new URL(urls[1]).searchParams.get('filter')).toBe('countrycode:in,np');
+  });
+
+  it('searches anywhere when no country is set', async () => {
+    await service('').autocompleteDestinations('Paris');
+    expect(new URL(urls[0]).searchParams.get('filter')).toBeNull();
+  });
+});

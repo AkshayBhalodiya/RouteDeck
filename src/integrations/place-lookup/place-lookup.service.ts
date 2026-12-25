@@ -291,6 +291,18 @@ export class PlaceLookupService {
 
   constructor(private readonly config: ConfigService) {}
 
+  /**
+   * Geoapify filter for the countries the app covers (DESTINATION_COUNTRIES, default India).
+   * Without it "Delhi" finds only towns in the USA and "Goa" finds nothing.
+   */
+  private countryFilter(): Record<string, string> {
+    const codes = String(this.config.get<string>('placeLookup.destinationCountries') ?? '')
+      .split(',')
+      .map((c) => c.trim().toLowerCase())
+      .filter((c) => /^[a-z]{2}$/.test(c));
+    return codes.length ? { filter: `countrycode:${codes.join(',')}` } : {};
+  }
+
   private get userAgent(): string {
     const contact = String(this.config.get<string>('wikimedia.contact') || '').trim();
     const appUrl = String(this.config.get<string>('appUrl') || '').trim();
@@ -349,7 +361,7 @@ export class PlaceLookupService {
     const q = String(query || '').trim();
     if (q.length < 2) throw new BadRequestException('Type at least 2 letters of the destination name');
     if (q.length > 100) throw new BadRequestException('The destination name is too long');
-    const params = new URLSearchParams({ text: q, limit: '10', format: 'json', lang: 'en' });
+    const params = new URLSearchParams({ text: q, limit: '10', format: 'json', lang: 'en', ...this.countryFilter() });
     const cacheKey = `ds:${params.toString().toLowerCase()}`;
     const cached = this.fromCache(cacheKey);
     if (cached) return cached;
@@ -367,7 +379,7 @@ export class PlaceLookupService {
   async autocompleteDestinations(query: string): Promise<DestinationCandidate[]> {
     const q = String(query || '').trim().toLowerCase();
     if (q.length < 3 || q.length > 100) return [];
-    const params = new URLSearchParams({ text: q, limit: '8', format: 'json', lang: 'en' });
+    const params = new URLSearchParams({ text: q, limit: '8', format: 'json', lang: 'en', ...this.countryFilter() });
     const cacheKey = `da:${params.toString()}`;
     const cached = this.fromCache(cacheKey);
     if (cached) return cached;
@@ -565,6 +577,34 @@ export class PlaceLookupService {
       return out;
     } catch (err) {
       this.logger.warn(`Wikivoyage lookup failed: ${(err as Error).message}`);
+      return null;
+    }
+  }
+
+  /**
+   * The cities a state's Wikivoyage guide lists under "Cities", in its order (free, cached
+   * for an hour): the towns travellers who wrote the guide say to go to. [] when there is
+   * no guide or no such list; null when Wikivoyage could not be reached.
+   */
+  async stateGuideCities(stateName: string): Promise<GuideCity[] | null> {
+    const name = String(stateName || '').trim();
+    if (!name) return [];
+    const cacheKey = `wvc:${name.toLowerCase()}`;
+    const cached = this.fromCache(cacheKey);
+    if (cached) return cached;
+    try {
+      const qs = new URLSearchParams({ action: 'parse', page: name, prop: 'wikitext', redirects: '1', format: 'json', formatversion: '2' });
+      const res = await fetch(`${WIKIVOYAGE_API}?${qs}`, {
+        headers: { 'User-Agent': this.userAgent, 'Api-User-Agent': this.userAgent, Accept: 'application/json' },
+        signal: AbortSignal.timeout(6000),
+      });
+      if (!res.ok) throw new Error(`Wikivoyage HTTP ${res.status}`);
+      const data: any = await res.json();
+      const out = data?.error ? [] : parseGuideCities(String(data?.parse?.wikitext || ''));
+      this.toCache(cacheKey, out);
+      return out;
+    } catch (err) {
+      this.logger.warn(`Wikivoyage cities of ${name} failed: ${(err as Error).message}`);
       return null;
     }
   }
@@ -1140,6 +1180,56 @@ const NOT_A_SIGHT = /\b(school|institute|academy|college|university|cafe|caf[eé
  * {{listing}}/{{marker}} inside those sections), in the guide's order. Businesses
  * (schools, shops, tour companies…) are left out.
  */
+/** A city a state's travel guide lists: its name, and the point and Wikidata id when given. */
+export interface GuideCity {
+  name: string;
+  latitude: number | null;
+  longitude: number | null;
+  wikidata: string | null;
+}
+
+/**
+ * The cities under a Wikivoyage region page's "Cities" heading, in the guide's order. Each
+ * bullet is a {{marker|type=city|name=[[X]]…}} or a plain "* [[X]] — …"; the first link names it.
+ */
+export function parseGuideCities(wikitext: string): GuideCity[] {
+  const text = String(wikitext || '');
+  const head = /^==\s*Cities\s*==\s*$/im.exec(text);
+  if (!head) return [];
+  const rest = text.slice(head.index + head[0].length);
+  const next = /^==[^=].*==\s*$/m.exec(rest);
+  const section = next ? rest.slice(0, next.index) : rest;
+  const out: GuideCity[] = [];
+  const seen = new Set<string>();
+  // A bullet runs until the next bullet; a marker can span several lines.
+  for (const bullet of section.split(/^\*/m).slice(1)) {
+    const isMarker = /^\s*\{\{\s*marker\s*\|/i.test(bullet);
+    const end = bullet.indexOf('}}');
+    const marker = isMarker ? (end >= 0 ? bullet.slice(0, end + 2) : bullet) : '';
+    const field = (k: string) => {
+      const m = new RegExp(`\\|\\s*${k}\\s*=\\s*([^|}\\n]*)`, 'i').exec(marker);
+      return m ? m[1].trim() : '';
+    };
+    // A marker's name: the link right after "name=", else its plain text. A plain bullet: its first link.
+    const nameAt = isMarker ? marker.search(/\|\s*name\s*=/i) : 0;
+    const nameSource = isMarker ? (nameAt >= 0 ? marker.slice(nameAt).replace(/^\|\s*name\s*=\s*/i, '') : '') : bullet;
+    const link = /^\s*\[\[([^|\]#]+)(?:\|[^\]]*)?\]\]/.exec(nameSource) || (isMarker ? null : /\[\[([^|\]#]+)(?:\|[^\]]*)?\]\]/.exec(nameSource));
+    const plain = isMarker ? field('name').replace(/'{2,}/g, '') : '';
+    const raw = (link ? link[1] : plain).trim();
+    const name = raw.replace(/\s*\([^)]*\)\s*$/, '').trim();
+    if (!name || name.length > 100 || /^(image|file):/i.test(name)) continue;
+    const key = name.toLowerCase();
+    if (seen.has(key)) continue;
+    seen.add(key);
+    const num = (v: string) => (v && Number.isFinite(Number(v)) ? Number(v) : null);
+    const latitude = num(field('lat'));
+    const longitude = num(field('long'));
+    const wd = /^Q\d+$/i.test(field('wikidata')) ? field('wikidata').toUpperCase() : null;
+    out.push({ name, latitude, longitude, wikidata: wd });
+  }
+  return out;
+}
+
 export function parseGuideListings(wikitext: string): GuideListing[] {
   const text = String(wikitext || '');
   const heads = [...text.matchAll(/^==+\s*(.*?)\s*==+\s*$/gm)].map((m) => ({ at: m.index as number, level: (m[0].match(/^=+/) as RegExpMatchArray)[0].length, title: m[1] }));
