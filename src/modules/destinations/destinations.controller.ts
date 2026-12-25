@@ -113,6 +113,31 @@ export class DestinationsController {
   }
 
   @Public()
+  @Get(':id/cities/search')
+  @Throttle({ default: { limit: 120, ttl: 3_600_000 } })
+  @ResponseMessage('Cities found')
+  @ApiOperation({
+    summary: 'Towns of a state matching q, to add to a state trip: the state\'s cities we have, then towns on the map we don\'t have yet (placeId, destinationId null). Nothing is saved',
+  })
+  @ApiQuery({ name: 'q', required: true })
+  searchCities(@Param('id') id: string, @Query('q') q: string) {
+    return this.discovery.searchStateCities(id, q);
+  }
+
+  @Public()
+  @Post(':id/cities/add')
+  @HttpCode(200)
+  @Throttle({ default: { limit: 20, ttl: 3_600_000 } })
+  @ResponseMessage('City added')
+  @ApiOperation({
+    summary:
+      'Adds a town from cities/search (q and placeId) to the state: created as an auto-added city of the state, live at once, or the one we have. Then call POST destinations/:cityId/auto-fill until autoFill.done for its places',
+  })
+  addCity(@CurrentUser('id') userId: string | undefined, @Param('id') id: string, @Body() dto: DiscoverDestinationDto) {
+    return this.discovery.addStateCity(id, dto.q, dto.placeId, userId);
+  }
+
+  @Public()
   @Get(':id')
   @ResponseMessage('Destination retrieved successfully')
   @ApiOperation({ summary: 'Get destination details and related places' })

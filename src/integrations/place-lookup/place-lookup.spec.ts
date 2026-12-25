@@ -1,6 +1,6 @@
 import { parseOsmOpeningHours } from './osm-opening-hours';
 import { normalizeMedia, preferOwnPhotos } from '../../database/schemas/place-normalize';
-import { bestTitle, commonsFileName, mapCategory, stripHtml, WIKI_PHOTO_WIDTH } from './place-lookup.service';
+import { bestTitle, commonsFileName, mapCategory, stripHtml, toStateTownCandidates, WIKI_PHOTO_WIDTH } from './place-lookup.service';
 
 describe('parseOsmOpeningHours', () => {
   it('reads simple weekly rules', () => {
@@ -86,5 +86,26 @@ describe('own photos replace Wikipedia photos', () => {
   it('keeps the source and credit links in normalized media', () => {
     const [m] = normalizeMedia([{ ...wiki, sourceUrl: 'https://commons.wikimedia.org/wiki/File:W.jpg', licenseUrl: '' }]);
     expect(m).toEqual({ ...wiki, sourceUrl: 'https://commons.wikimedia.org/wiki/File:W.jpg', isCover: true, order: 1 });
+  });
+});
+
+describe('toStateTownCandidates', () => {
+  const r = (over: any) => ({ result_type: 'city', place_id: 'p', lat: 30.41, lon: 78.35, country_code: 'in', state: 'Uttarakhand', country: 'India', ...over });
+  it('keeps towns and villages of the state as cities, one per name', () => {
+    const out = toStateTownCandidates(
+      [
+        r({ place_id: 'k1', city: 'Kanatal' }),
+        r({ place_id: 'k2', result_type: 'suburb', suburb: 'Kanatal' }),
+        r({ place_id: 'd', result_type: 'suburb', village: 'Dhanaulti' }),
+        r({ place_id: 'x', city: 'Kanatal Road', state: 'Himachal Pradesh' }),
+        r({ place_id: 's', result_type: 'state', name: 'Uttarakhand' }),
+        r({ place_id: 'st', result_type: 'street', name: 'Kanatal Marg' }),
+      ],
+      'Uttarakhand',
+    );
+    expect(out.map((c) => [c.placeId, c.name, c.type, c.state])).toEqual([
+      ['k1', 'Kanatal', 'CITY', 'Uttarakhand'],
+      ['d', 'Dhanaulti', 'CITY', 'Uttarakhand'],
+    ]);
   });
 });

@@ -304,6 +304,68 @@ export class DestinationDiscoveryService {
     return { done: !!state?.citiesFill?.finishedAt, cities: await this.destinations.cities(stateId) };
   }
 
+  /**
+   * Cities to add to a state trip for what is typed: the state's cities we have (any, by
+   * name) and towns on the map in the state that we don't have yet. Nothing is saved.
+   */
+  async searchStateCities(stateId: string, q: string) {
+    const state = await this.liveState(stateId);
+    const text = String(q || '').trim();
+    if (text.length < 2) return { results: [] };
+    const [ours, onMap] = await Promise.all([
+      this.destinationModel
+        .find({ parentDestinationId: stateId, status: EntityStatus.ACTIVE, name: { $regex: escapeRegex(text), $options: 'i' } })
+        .select('name')
+        .limit(10)
+        .lean()
+        .exec(),
+      this.lookup.townsInStateMatching(text, state).catch((err) => {
+        this.logger.warn(`City search in ${state.name} failed: ${(err as Error).message}`);
+        return [] as DestinationCandidate[];
+      }),
+    ]);
+    const results: any[] = ours.map((d: any) => ({ destinationId: String(d._id), placeId: null, name: d.name, region: state.name }));
+    for (const c of onMap) {
+      const have = await this.findExistingDestination(c);
+      if (have && have.status !== EntityStatus.ACTIVE) continue;
+      if (have && results.some((r) => r.destinationId === String(have._id))) continue;
+      if (have && String(have._id) === stateId) continue;
+      results.push({ destinationId: have ? String(have._id) : null, placeId: c.placeId, name: c.name, region: c.region });
+    }
+    return { results: results.slice(0, 10), attribution: PLACE_LOOKUP_ATTRIBUTION };
+  }
+
+  /**
+   * Adds a town the traveller picked to the state's cities: a new auto-added CITY under the
+   * state (places fill in via auto-fill), or the one we have, put under the state if it has
+   * none. Returns the city and how far its places are.
+   */
+  async addStateCity(stateId: string, q: string, placeId: string, userId?: string | null) {
+    const state = await this.liveState(stateId);
+    const c = (await this.lookup.townsInStateMatching(q, state).catch(() => [] as DestinationCandidate[])).find((x) => x.placeId === placeId);
+    if (!c) throw new BadRequestException('That town is no longer in the search. Search again and pick it.');
+    let dest: any = await this.findExistingDestination(c);
+    if (dest && dest.status !== EntityStatus.ACTIVE) throw new NotFoundException('This city is not available');
+    if (dest && String(dest._id) === stateId) throw new BadRequestException('Pick a city of the state, not the state itself');
+    if (dest) {
+      await this.destinationModel.updateOne({ _id: dest._id, parentDestinationId: null }, { $set: { parentDestinationId: stateId } });
+    } else {
+      dest = await this.createFrom(c, userId || null, { parentDestinationId: stateId });
+    }
+    const full: any = await this.destinationModel.findById(dest._id).select('autoAdded autoFill').lean().exec();
+    return {
+      destination: await this.destinations.getById(String(dest._id)),
+      autoFill: full?.autoAdded ? fillStatus(full.autoFill) : null,
+    };
+  }
+
+  private async liveState(stateId: string): Promise<any> {
+    const state: any = await this.destinationModel.findById(stateId).select('name type status countryCode latitude longitude').lean().exec();
+    if (!state || state.status !== EntityStatus.ACTIVE) throw new NotFoundException('Destination not found');
+    if (state.type !== DestinationType.STATE) throw new BadRequestException('Only a state has cities');
+    return state;
+  }
+
   /** Geoapify id of a state the team added by hand (it has none), saved for next time. */
   private async findStatePlaceId(state: any): Promise<string | null> {
     const found = await this.lookup.searchDestinations(state.name).catch(() => [] as DestinationCandidate[]);
