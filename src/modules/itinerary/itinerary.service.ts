@@ -89,6 +89,8 @@ export class ItineraryService {
       date: day.date,
       title: day.title,
       description: day.description,
+      destinationId: day.destinationId ?? null,
+      cityName: day.cityName ?? null,
       items: items.map((i) => this.formatItem(i)),
     };
   }

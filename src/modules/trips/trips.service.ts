@@ -87,6 +87,7 @@ export class TripsService {
       },
       travelersCount: trip.travelersCount,
       travel: trip.travel ?? null,
+      cities: trip.cities?.length ? trip.cities : null,
       description: trip.description,
       ownerId: trip.ownerId,
       createdAt: trip.createdAt,
@@ -124,6 +125,11 @@ export class TripsService {
     });
 
     return this.formatTrip(trip);
+  }
+
+  /** Saves a state trip's cities (the planner sets them). */
+  async setCities(tripId: string, cities: { destinationId: string; name: string; days: number }[]) {
+    await this.tripModel.updateOne({ _id: tripId }, { $set: { cities } }).exec();
   }
 
   async list(userId: string, query: ListTripsQueryDto) {
@@ -243,6 +249,7 @@ export class TripsService {
       budgetAmount: trip.budgetAmount,
       budgetCurrency: trip.budgetCurrency,
       travelersCount: trip.travelersCount,
+      cities: trip.cities,
       status: TripStatus.DRAFT,
     });
 
