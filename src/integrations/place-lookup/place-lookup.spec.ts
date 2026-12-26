@@ -148,7 +148,7 @@ describe('places for visitors', () => {
   });
 
   it('keeps sights with similar words', () => {
-    for (const n of ['Cellular Jail', 'Old Jail Museum', 'Charminar', 'Courtyard of the Palace', 'Jagannath Temple', 'Supreme Court Museum']) {
+    for (const n of ['Cellular Jail', 'Bimbisara Jail', 'Old Jail Museum', 'Charminar', 'Courtyard of the Palace', 'Jagannath Temple', 'Supreme Court Museum']) {
       expect(isForVisitors(n)).toBe(true);
     }
   });

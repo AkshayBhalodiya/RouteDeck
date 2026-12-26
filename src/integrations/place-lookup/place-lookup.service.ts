@@ -114,8 +114,8 @@ const SUGGESTION_LIMIT = 60;
 /** Jails, courts and stadiums: on the map as landmarks, but not what travellers come to see. */
 const NOT_FOR_VISITORS =
   /\b(?:jail|prison|kara(?:gar|griha)|(?:high|district|supreme|family|sessions|civil|city|magistrates?'?)\s+courts?|courts?\s+(?:complex|campus|building)|nyayalaya|stadium|cricket\s+ground|sports\s+(?:complex|ground|stadium|club))\b/i;
-/** Jails kept as sights: museums and memorials, like Port Blair's Cellular Jail. */
-const VISITED_JAIL = /\b(?:cellular\s+jail|museum|memorial)\b/i;
+/** Jails kept as sights: museums, memorials and historic ones like Cellular Jail and Rajgir's Bimbisara Jail. */
+const VISITED_JAIL = /\b(?:cellular\s+jail|bimbisara|museum|memorial)\b/i;
 
 /** False for jails, courts and stadiums, which the auto-fill and "Add places" leave out. */
 export function isForVisitors(name: string): boolean {
