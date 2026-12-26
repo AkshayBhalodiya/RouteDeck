@@ -105,11 +105,23 @@ export const SUGGESTION_GROUPS = {
   nature: 'natural,national_park,leisure.park,beach',
   food: 'catering.restaurant,catering.cafe',
   shopping: 'commercial.marketplace,commercial.shopping_mall,commercial.gift_and_souvenir',
-  activities: 'activity,entertainment.zoo,entertainment.theme_park,entertainment.water_park,sport.stadium',
+  activities: 'activity,entertainment.zoo,entertainment.theme_park,entertainment.water_park',
 } as const;
 export type SuggestionGroup = keyof typeof SUGGESTION_GROUPS;
 
 const SUGGESTION_LIMIT = 60;
+
+/** Jails, courts and stadiums: on the map as landmarks, but not what travellers come to see. */
+const NOT_FOR_VISITORS =
+  /\b(?:jail|prison|kara(?:gar|griha)|(?:high|district|supreme|family|sessions|civil|city|magistrates?'?)\s+courts?|courts?\s+(?:complex|campus|building)|nyayalaya|stadium|cricket\s+ground|sports\s+(?:complex|ground|stadium|club))\b/i;
+/** Jails kept as sights: museums and memorials, like Port Blair's Cellular Jail. */
+const VISITED_JAIL = /\b(?:cellular\s+jail|museum|memorial)\b/i;
+
+/** False for jails, courts and stadiums, which the auto-fill and "Add places" leave out. */
+export function isForVisitors(name: string): boolean {
+  const n = String(name || '');
+  return !NOT_FOR_VISITORS.test(n) || VISITED_JAIL.test(n);
+}
 /** Geocoding results that are a whole area, never a sight. */
 const AREA_RESULT_TYPES = new Set(['city', 'county', 'state', 'country', 'postcode', 'district']);
 const SUGGESTION_RADIUS_M: Record<string, number> = {
@@ -480,6 +492,7 @@ export class PlaceLookupService {
       const latitude = typeof p.lat === 'number' ? p.lat : f?.geometry?.coordinates?.[1];
       const longitude = typeof p.lon === 'number' ? p.lon : f?.geometry?.coordinates?.[0];
       if (!name || !p.place_id || typeof latitude !== 'number' || typeof longitude !== 'number') continue;
+      if (!isForVisitors(name)) continue;
       const key = name.toLowerCase();
       if (seen.has(key)) continue;
       seen.add(key);
@@ -1286,7 +1299,7 @@ export function parseGuideListings(wikitext: string): GuideListing[] {
     }
     const clean = (v?: string) => stripHtml(String(v || '').replace(/\[\[(?:[^|\]]*\|)?([^\]]*)\]\]/g, '$1').replace(/'{2,}/g, '')).trim();
     const name = clean(fields.name);
-    if (!name || name.length > 120 || NOT_A_SIGHT.test(name)) continue;
+    if (!name || name.length > 120 || NOT_A_SIGHT.test(name) || !isForVisitors(name)) continue;
     const key = name.toLowerCase();
     if (seen.has(key)) continue;
     seen.add(key);

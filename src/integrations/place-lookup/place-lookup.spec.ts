@@ -137,3 +137,19 @@ describe('destination search countries', () => {
     expect(new URL(urls[0]).searchParams.get('filter')).toBeNull();
   });
 });
+
+import { isForVisitors } from './place-lookup.service';
+
+describe('places for visitors', () => {
+  it('leaves out jails, courts and stadiums', () => {
+    for (const n of ['Chanchalguda Central Jail', 'High Court of Telangana', 'Telangana High Court', 'District Court Complex', 'Lal Bahadur Shastri Stadium', 'Duler Football Stadium', 'PCA Cricket Ground', 'Tihar Prison']) {
+      expect(isForVisitors(n)).toBe(false);
+    }
+  });
+
+  it('keeps sights with similar words', () => {
+    for (const n of ['Cellular Jail', 'Old Jail Museum', 'Charminar', 'Courtyard of the Palace', 'Jagannath Temple', 'Supreme Court Museum']) {
+      expect(isForVisitors(n)).toBe(true);
+    }
+  });
+});
