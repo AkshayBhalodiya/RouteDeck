@@ -195,11 +195,11 @@
           <div class="page-header">
             <div>
               <h2>Destinations</h2>
-              <p class="page-desc">Manage countries, states, cities, and featured travel regions.</p>
+              <p class="page-desc">Browse like the app: India, then a state, then a city and its places.</p>
             </div>
             <div class="toolbar">
               <input id="filter-destinations" class="search-input" placeholder="Search destinations..." />
-              <select id="filter-destinations-source" class="search-input" style="max-width:240px" title="Destinations that app search added by itself">
+              <select id="filter-destinations-source" class="search-input hidden" style="max-width:240px" title="Destinations that app search added by itself">
                 <option value="">All destinations</option>
                 <option value="auto">Auto-added by app search (most used first)</option>
                 <option value="review">Auto-added, to review (most used first)</option>
@@ -209,7 +209,15 @@
               <button id="add-destination-btn" class="btn btn-primary">+ Add Destination</button>
             </div>
           </div>
-          <div class="card card-table table-wrap">
+          <div class="browse-bar">
+            <nav id="dest-crumbs" class="crumbs" aria-label="Where you are"></nav>
+            <div class="segmented" role="group" aria-label="View">
+              <button type="button" class="seg-btn active" data-dest-view="browse">Browse</button>
+              <button type="button" class="seg-btn" data-dest-view="list">List</button>
+            </div>
+          </div>
+          <div id="dest-browse"></div>
+          <div id="dest-list" class="card card-table table-wrap hidden">
             <table>
               <thead><tr><th>Name</th><th>Type</th><th>Country</th><th>Currency</th><th>Featured</th><th>Status</th><th>Actions</th></tr></thead>
               <tbody id="destinations-body"></tbody>

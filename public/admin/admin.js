@@ -107,7 +107,10 @@ function switchTab(tabName) {
   });
 
   if (tabName === 'dashboard') loadDashboard();
-  if (tabName === 'destinations') loadDestinations();
+  if (tabName === 'destinations') {
+    loadDestinations();
+    if (destBrowse.view === 'browse') loadBrowse();
+  }
   if (tabName === 'places') loadPlaces();
   if (tabName === 'users') loadUsers();
   if (tabName === 'trips') loadTrips();
@@ -1124,11 +1127,13 @@ $('destination-form').addEventListener('submit', async (e) => {
       // Straight on to picking its places.
       $('destination-modal').classList.add('hidden');
       await loadDestinations();
+      refreshBrowse();
       if (created?.data?.id) openQuickAdd(created.data.id);
       return;
     }
     $('destination-modal').classList.add('hidden');
     loadDestinations();
+    refreshBrowse();
   } catch (err) {
     showToast(err.message);
   }
@@ -1514,15 +1519,17 @@ document.addEventListener('click', async (e) => {
       await api(`/admin/destinations/${ds.reviewDest}/review`, { method: 'POST' });
       showToast('Marked as reviewed');
       loadDestinations();
+      refreshBrowse();
     }
     if (ds.editDest) {
-      const dest = destinationsCache.find((d) => d.id === ds.editDest);
+      const dest = destinationsCache.find((d) => d.id === ds.editDest) || browseDestById(ds.editDest);
       if (dest) openDestinationModal(dest);
     }
     if (ds.delDest && confirm('Delete or deactivate this destination?')) {
       await api(`/admin/destinations/${ds.delDest}`, { method: 'DELETE' });
       showToast('Destination removed');
       loadDestinations();
+      refreshBrowse();
     }
     if (ds.editPlace) openPlaceModal(ds.editPlace);
     if (ds.delPlace && confirm('Delete or deactivate this place?')) {
@@ -2338,4 +2345,206 @@ $('feedback-note-form').addEventListener('submit', async (e) => {
   } finally {
     btn.disabled = false;
   }
+});
+
+// ==================== DESTINATIONS: BROWSE LIKE THE APP ====================
+// India > state > city > places, the same path a traveller takes in the app.
+// The flat table stays one click away under "List".
+const destBrowse = { view: 'browse', state: null, city: null, items: [], loading: false, seq: 0 };
+
+function destThumb(url, label) {
+  return url
+    ? `<div class="bcard-img" style="background-image:url('${escapeHtml(url)}')"></div>`
+    : `<div class="bcard-img bcard-img-empty">${escapeHtml((label || '?').slice(0, 1))}</div>`;
+}
+
+function renderCrumbs() {
+  const parts = [`<button type="button" class="crumb" data-crumb="root">India</button>`];
+  if (destBrowse.state) parts.push(`<button type="button" class="crumb" data-crumb="state">${escapeHtml(destBrowse.state.name)}</button>`);
+  if (destBrowse.city) parts.push(`<span class="crumb crumb-current">${escapeHtml(destBrowse.city.name)}</span>`);
+  $('dest-crumbs').innerHTML = destBrowse.view === 'browse' ? parts.join('<span class="crumb-sep">›</span>') : '';
+}
+
+async function loadBrowse() {
+  const seq = ++destBrowse.seq;
+  destBrowse.loading = true;
+  renderBrowse();
+  try {
+    let items;
+    if (destBrowse.city) {
+      items = (await api(`/admin/places?destinationId=${encodeURIComponent(destBrowse.city.id)}&limit=100`)).data;
+    } else if (destBrowse.state) {
+      items = (await api(`/admin/destinations?parentId=${encodeURIComponent(destBrowse.state.id)}&limit=100`)).data;
+      items.sort((a, b) => (a.stateRank ?? 999) - (b.stateRank ?? 999) || a.name.localeCompare(b.name));
+    } else {
+      const [states, cities] = await Promise.all([
+        api('/admin/destinations?type=STATE&country=IN&limit=100'),
+        api('/admin/destinations?type=CITY&limit=100'),
+      ]);
+      const stateIds = new Set(states.data.map((d) => d.id));
+      items = {
+        states: states.data.sort((a, b) => a.name.localeCompare(b.name)),
+        // Cities not filed under one of our states, so they don't get lost.
+        loose: cities.data.filter((c) => !c.parentDestinationId || !stateIds.has(c.parentDestinationId)),
+      };
+    }
+    if (seq !== destBrowse.seq) return;
+    destBrowse.items = items;
+  } catch (err) {
+    showToast(err.message, true);
+    destBrowse.items = [];
+  } finally {
+    if (seq === destBrowse.seq) {
+      destBrowse.loading = false;
+      renderBrowse();
+    }
+  }
+}
+
+function destCard(d, sub) {
+  return `
+    <div class="bcard" data-open-dest="${escapeHtml(d.id)}" tabindex="0" role="button">
+      ${destThumb(d.imageUrl || (d.images || [])[0], d.name)}
+      <div class="bcard-body">
+        <div class="bcard-title">${escapeHtml(d.name)}${d.status !== 'ACTIVE' ? ' <span class="badge badge-warning">Inactive</span>' : ''}</div>
+        <div class="bcard-sub">${escapeHtml(sub)}</div>
+      </div>
+    </div>`;
+}
+
+function placeCard(p) {
+  return `
+    <div class="bcard">
+      ${destThumb((p.images || [])[0], p.name)}
+      <div class="bcard-body">
+        <div class="bcard-title">${escapeHtml(p.name)}</div>
+        <div class="bcard-sub">${escapeHtml((p.category || '').toLowerCase().replace(/_/g, ' '))}${p.rating ? ` · ★ ${escapeHtml(String(p.rating))}` : ''}</div>
+        <div class="bcard-badges">${publishStateBadge(p.publishState)}</div>
+        <div class="bcard-actions">
+          <button class="btn btn-secondary btn-sm" data-edit-place="${escapeHtml(p.id)}">Edit</button>
+          ${placeWorkflowButtons(p)}
+        </div>
+      </div>
+    </div>`;
+}
+
+function browseHeader(title, desc, buttons) {
+  return `<div class="browse-head"><div><h3>${escapeHtml(title)}</h3><p class="page-desc">${escapeHtml(desc)}</p></div><div class="toolbar">${buttons}</div></div>`;
+}
+
+function renderBrowse() {
+  renderCrumbs();
+  const el = $('dest-browse');
+  if (!el) return;
+  if (destBrowse.loading) {
+    el.innerHTML = '<div class="empty-state">Loading…</div>';
+    return;
+  }
+  const q = ($('filter-destinations')?.value || '').trim().toLowerCase();
+  const match = (x) => !q || x.name.toLowerCase().includes(q);
+  const grid = (cards, empty) => (cards.length ? `<div class="bgrid">${cards.join('')}</div>` : `<div class="empty-state">${empty}</div>`);
+
+  if (destBrowse.city) {
+    const c = destBrowse.city;
+    const places = destBrowse.items.filter(match);
+    el.innerHTML =
+      browseHeader(c.name, `${destBrowse.items.length} places${destBrowse.items.length >= 100 ? ' (first 100; use Places for all)' : ''}`,
+        `<button class="btn btn-secondary btn-sm" data-edit-dest="${escapeHtml(c.id)}">Edit city</button>
+         <button class="btn btn-primary btn-sm" data-add-places="${escapeHtml(c.id)}">Add places</button>`) +
+      grid(places.map(placeCard), 'No places yet. Press Add places to pick some.');
+    return;
+  }
+  if (destBrowse.state) {
+    const s = destBrowse.state;
+    const cities = destBrowse.items.filter(match);
+    el.innerHTML =
+      browseHeader(s.name, `${destBrowse.items.length} cities, in the order the app suggests them`,
+        `<button class="btn btn-secondary btn-sm" data-edit-dest="${escapeHtml(s.id)}">Edit state</button>
+         <button class="btn btn-primary btn-sm" data-find-cities="${escapeHtml(s.id)}" title="Finds the towns travellers visit in this state (free map and Wikipedia data) and adds them">Find cities</button>`) +
+      grid(cities.map((d) => destCard(d, d.autoFill?.added ? `${d.autoFill.added} places` : d.type)), 'No cities yet. Press Find cities.');
+    return;
+  }
+  const { states = [], loose = [] } = destBrowse.items || {};
+  el.innerHTML =
+    browseHeader('States', `${states.length} states`, '') +
+    grid(states.filter(match).map((d) => destCard(d, 'State')), 'No states yet. Add one with + Add Destination (type State).') +
+    (loose.length
+      ? browseHeader('Cities without a state', 'Edit one and pick its state so it shows up under it', '') +
+        grid(loose.filter(match).map((d) => destCard(d, d.countryCode)), 'None match.')
+      : '');
+}
+
+function openBrowseDest(id) {
+  if (destBrowse.state) {
+    destBrowse.city = destBrowse.items.find((d) => d.id === id) || null;
+  } else {
+    const { states = [], loose = [] } = destBrowse.items || {};
+    const s = states.find((d) => d.id === id);
+    if (s) destBrowse.state = s;
+    else destBrowse.city = loose.find((d) => d.id === id) || null;
+  }
+  $('filter-destinations').value = '';
+  loadBrowse();
+}
+
+/** A destination shown in the browse view (the list's cache holds only the first 100). */
+function browseDestById(id) {
+  const { states = [], loose = [] } = Array.isArray(destBrowse.items) ? {} : destBrowse.items || {};
+  const pool = [destBrowse.state, destBrowse.city, ...states, ...loose, ...(Array.isArray(destBrowse.items) ? destBrowse.items : [])];
+  return pool.find((d) => d && d.id === id) || null;
+}
+
+function setDestView(view) {
+  destBrowse.view = view;
+  document.querySelectorAll('[data-dest-view]').forEach((b) => b.classList.toggle('active', b.dataset.destView === view));
+  $('dest-browse').classList.toggle('hidden', view !== 'browse');
+  $('dest-list').classList.toggle('hidden', view !== 'list');
+  $('filter-destinations-source').classList.toggle('hidden', view !== 'list');
+  renderCrumbs();
+  if (view === 'browse') loadBrowse();
+}
+
+/** Called after a place or destination changes, so the open browse level shows it. */
+function refreshBrowse() {
+  if (destBrowse.view === 'browse' && !$('tab-destinations').classList.contains('hidden')) loadBrowse();
+}
+
+async function findCities(stateId, btn) {
+  btn.disabled = true;
+  btn.textContent = 'Finding cities…';
+  try {
+    // The first call looks the towns up and adds them; a few more calls finish a big state.
+    for (let i = 0; i < 5; i++) {
+      const res = await api(`/destinations/${stateId}/cities`, { method: 'POST' });
+      if (res.data?.done !== false) break;
+    }
+    showToast('Cities updated');
+  } catch (err) {
+    showToast(err.message, true);
+  } finally {
+    loadBrowse();
+  }
+}
+
+document.addEventListener('click', (e) => {
+  const t = e.target.closest('[data-dest-view],[data-crumb],[data-open-dest],[data-find-cities]');
+  if (!t) return;
+  if (t.dataset.destView) setDestView(t.dataset.destView);
+  if (t.dataset.crumb === 'root') {
+    destBrowse.state = null;
+    destBrowse.city = null;
+    loadBrowse();
+  }
+  if (t.dataset.crumb === 'state') {
+    destBrowse.city = null;
+    loadBrowse();
+  }
+  if (t.dataset.openDest) openBrowseDest(t.dataset.openDest);
+  if (t.dataset.findCities) findCities(t.dataset.findCities, t);
+});
+document.addEventListener('keydown', (e) => {
+  if (e.key === 'Enter' && e.target.dataset?.openDest) openBrowseDest(e.target.dataset.openDest);
+});
+$('filter-destinations')?.addEventListener('input', () => {
+  if (destBrowse.view === 'browse') renderBrowse();
 });

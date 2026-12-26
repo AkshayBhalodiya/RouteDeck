@@ -40,6 +40,7 @@ function qaClose() {
   $('quick-add-modal').classList.add('hidden');
   if (qa.outcome.some((r) => r.status === 'added') && typeof loadPlaces === 'function' && !$('tab-places')?.classList.contains('hidden')) {
     loadPlaces();
+    if (typeof refreshBrowse === 'function') refreshBrowse();
   }
 }
 
