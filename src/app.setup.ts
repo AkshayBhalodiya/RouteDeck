@@ -47,6 +47,9 @@ export function configureApp(app: NestExpressApplication) {
   httpAdapter.get('/admin/quick-add.js', (_req: any, res: any) => {
     res.sendFile(path.join(adminDir, 'quick-add.js'));
   });
+  httpAdapter.get('/admin/logo.png', (_req: any, res: any) => {
+    res.sendFile(path.join(adminDir, 'logo.png'));
+  });
 
   app.useStaticAssets(path.join(process.cwd(), 'uploads'), {
     prefix: '/uploads/',
