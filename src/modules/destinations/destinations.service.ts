@@ -1,5 +1,5 @@
 import { cleanMonths, seasonErrors, SeasonDto } from '../../common/dto/best-time.dto';
-import { fieldErrors } from '../../common/utils/validation.util';
+import { escapeRegex, fieldErrors } from '../../common/utils/validation.util';
 import {
   ConflictException,
   Injectable,
@@ -89,29 +89,64 @@ export class DestinationsService {
     return items.map((d) => toPublicDestination(d.toJSON()));
   }
 
+  /**
+   * Public search, best match first: exact name, then names that start with the words typed,
+   * then names that contain them, then cities in a state of that name, then description
+   * matches. Ties go to the more popular, states before cities, then the state's own order.
+   * Each result carries `parent` (its state) so two cities with one name can be told apart.
+   */
   async search(q: string, page = 1, limit = 20) {
-    const skip = (page - 1) * limit;
-    const filter: Record<string, any> = { status: EntityStatus.ACTIVE };
-    if (q) {
-      filter.$or = [
-        { name: { $regex: q, $options: 'i' } },
-        { description: { $regex: q, $options: 'i' } },
-      ];
+    const text = (q || '').trim().replace(/\s+/g, ' ').slice(0, 100);
+    const active = { status: EntityStatus.ACTIVE };
+    let docs: any[];
+    let tier: (d: any) => number = () => 0;
+    if (!text) {
+      docs = await this.destinationModel.find(active).exec();
+    } else {
+      const rx = { $regex: escapeRegex(text), $options: 'i' };
+      const states = await this.destinationModel.find({ ...active, name: rx }).select('_id').lean().exec();
+      const stateIds = states.map((x: any) => String(x._id));
+      docs = await this.destinationModel
+        .find({ ...active, $or: [{ name: rx }, { description: rx }, ...(stateIds.length ? [{ parentDestinationId: { $in: stateIds } }] : [])] })
+        .exec();
+      const lower = text.toLowerCase();
+      const inState = new Set(stateIds);
+      tier = (d) => {
+        const name = String(d.name || '').toLowerCase();
+        if (name === lower) return 0;
+        if (name.startsWith(lower)) return 1;
+        if (name.split(/[\s,()-]+/).some((w, i, all) => all.slice(i).join(' ').startsWith(lower))) return 2;
+        if (name.includes(lower)) return 3;
+        if (d.parentDestinationId && inState.has(String(d.parentDestinationId))) return 4;
+        return 5;
+      };
     }
+    const typeOrder = (t?: string) => (t === DestinationType.STATE ? 0 : t === DestinationType.CITY ? 1 : 2);
+    const ranked = docs
+      .map((d) => ({ d, t: tier(d) }))
+      .sort(
+        (a, b) =>
+          a.t - b.t ||
+          (b.d.popularityScore || 0) - (a.d.popularityScore || 0) ||
+          typeOrder(a.d.type) - typeOrder(b.d.type) ||
+          (a.d.stateRank ?? 1e9) - (b.d.stateRank ?? 1e9) ||
+          String(a.d.name).localeCompare(String(b.d.name)),
+      )
+      .map((x) => x.d);
+    const items = ranked.slice((page - 1) * limit, page * limit);
 
-    const [items, total] = await Promise.all([
-      this.destinationModel
-        .find(filter)
-        .sort({ popularityScore: -1 })
-        .skip(skip)
-        .limit(limit)
-        .exec(),
-      this.destinationModel.countDocuments(filter),
-    ]);
+    const parentIds = [...new Set(items.map((d) => d.parentDestinationId).filter(Boolean).map(String))];
+    const parents: any[] = parentIds.length
+      ? await this.destinationModel.find({ _id: { $in: parentIds }, ...active }).select('name type').lean().exec()
+      : [];
+    const parentById = new Map(parents.map((x) => [String(x._id), { id: String(x._id), name: x.name, type: x.type }]));
 
     return {
-      data: items.map((d) => toPublicDestination(d.toJSON())),
-      meta: buildPaginationMeta(page, limit, total),
+      data: items.map((d) => {
+        const parent = d.parentDestinationId ? parentById.get(String(d.parentDestinationId)) : undefined;
+        return { ...toPublicDestination(d.toJSON()), ...(parent ? { parent } : {}) };
+      }),
+      meta: buildPaginationMeta(page, limit, ranked.length),
     };
   }
 

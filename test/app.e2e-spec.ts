@@ -308,6 +308,34 @@ describe('RouteDeck Backend End-to-End Tests (MongoDB)', () => {
       expect(search.body.data.destinations.length).toBeGreaterThan(0);
     });
 
+    it('GET /api/v1/destinations/search -> best match first, with the state of each city', async () => {
+      const tag = `Zq${runId}`;
+      const add = async (suffix: string, body: Record<string, unknown>) =>
+        (await request(app.getHttpServer())
+          .post('/api/v1/admin/destinations')
+          .set('Authorization', `Bearer ${adminToken}`)
+          .send({ slug: `e2e-goa-${runId}-${suffix}`, countryCode: 'IN', latitude: 20, longitude: 75, timezone: 'Asia/Kolkata', localCurrency: 'INR', description: 'A test place', ...body })
+          .expect(201)).body.data.id as string;
+      const state = await add('s', { name: `${tag}land`, type: DestinationType.STATE });
+      const other = await add('o', { name: `North ${tag}land`, type: DestinationType.STATE });
+      await add('c1', { name: `Old ${tag}land`, type: DestinationType.CITY, parentDestinationId: other });
+      await add('c2', { name: `Bay ${tag}`, type: DestinationType.CITY, parentDestinationId: state });
+      await add('c3', { name: `${tag}landpur`, type: DestinationType.CITY, parentDestinationId: state });
+      await add('c4', { name: `Hill ${tag}`, type: DestinationType.CITY, description: `Near ${tag}land` });
+
+      const res = await request(app.getHttpServer())
+        .get(`/api/v1/destinations/search?q=${tag.toLowerCase()}land&limit=10`)
+        .expect(200);
+      const names = res.body.data.map((d: any) => d.name);
+      // Exact, starts with, a word starts with, then a city of the state, then description only.
+      expect(names).toEqual([`${tag}land`, `${tag}landpur`, `North ${tag}land`, `Old ${tag}land`, `Bay ${tag}`, `Hill ${tag}`]);
+      expect(res.body.meta.total).toBe(6);
+      expect(res.body.data[1].parent).toEqual({ id: state, name: `${tag}land`, type: DestinationType.STATE });
+
+      // Characters that mean something in a regex are taken literally.
+      await request(app.getHttpServer()).get('/api/v1/destinations/search?q=(%5B').expect(200);
+    });
+
     it('POST /api/v1/users/me/saved -> saves destination & prevents duplicate', async () => {
       const saveRes = await request(app.getHttpServer())
         .post('/api/v1/users/me/saved')
