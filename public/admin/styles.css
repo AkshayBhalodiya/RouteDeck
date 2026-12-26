@@ -1399,3 +1399,25 @@ body.is-editor [data-admin-only] { display: none !important; }
   background-color: #f6f9fb;
   background-size: 80%;
 }
+
+/* Destinations: browse like the app (India > state > city > places) */
+.browse-bar { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 16px; flex-wrap: wrap; }
+.crumbs { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; font-size: 15px; }
+.crumb { border: 0; background: transparent; font: inherit; font-weight: 600; color: var(--primary); cursor: pointer; padding: 4px 6px; border-radius: 8px; }
+.crumb:hover { background: var(--primary-soft); }
+.crumb-current { color: var(--text); cursor: default; }
+.crumb-sep { color: var(--muted); }
+.browse-head { display: flex; align-items: flex-end; justify-content: space-between; gap: 12px; margin: 8px 0 12px; flex-wrap: wrap; }
+.browse-head h3 { font-size: 18px; font-weight: 700; }
+.browse-head .toolbar { margin: 0; }
+.bgrid { display: grid; grid-template-columns: repeat(auto-fill, minmax(210px, 1fr)); gap: 16px; margin-bottom: 24px; }
+.bcard { background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius); overflow: hidden; box-shadow: var(--shadow-sm); display: flex; flex-direction: column; transition: box-shadow 0.15s, transform 0.15s; }
+.bcard[data-open-dest] { cursor: pointer; }
+.bcard[data-open-dest]:hover, .bcard[data-open-dest]:focus-visible { box-shadow: var(--shadow-md); transform: translateY(-2px); outline: none; }
+.bcard-img { height: 130px; background: var(--surface-2) center / cover no-repeat; }
+.bcard-img-empty { display: flex; align-items: center; justify-content: center; font-size: 36px; font-weight: 800; color: var(--primary); background: linear-gradient(135deg, var(--primary-soft), var(--surface-2)); }
+.bcard-body { padding: 12px 14px 14px; display: flex; flex-direction: column; gap: 4px; flex: 1; }
+.bcard-title { font-weight: 700; font-size: 15px; }
+.bcard-sub { color: var(--muted); font-size: 13px; text-transform: capitalize; }
+.bcard-badges { margin-top: 2px; }
+.bcard-actions { display: flex; gap: 6px; flex-wrap: wrap; margin-top: auto; padding-top: 8px; }

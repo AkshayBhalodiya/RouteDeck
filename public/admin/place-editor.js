@@ -1349,6 +1349,7 @@ async function peSave(then = null) {
     $('place-modal').classList.add('hidden');
     showToast(msg);
     loadPlaces();
+    if (typeof refreshBrowse === 'function') refreshBrowse();
     if (pe.report && pe.report.status === 'OPEN') {
       const report = pe.report;
       pe.report = null;
@@ -1395,6 +1396,7 @@ $('pe-verify').addEventListener('click', async () => {
     $('pe-subtitle').innerHTML = `${publishStateBadge(state)} <span>${escapeHtml(pe.place.slug)}</span> · verified ${escapeHtml(new Date(pe.place.lastVerifiedAt).toLocaleDateString())}`;
     showToast('Marked as verified today');
     loadPlaces();
+    if (typeof refreshBrowse === 'function') refreshBrowse();
   } catch (err) {
     showToast(err.message, true);
   } finally {
