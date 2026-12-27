@@ -41,6 +41,8 @@ import { cleanTravel } from './trip-travel';
 import {
   advanceTripStatuses,
   dateStatus,
+  isFullyPlanned,
+  plannedDaysByTrip,
   statusAfterDateChange,
   syncTripStatus,
 } from './trip-date-status';
@@ -74,20 +76,13 @@ export class TripsService {
   }
 
   /** Number of itinerary days with at least one stop, per trip id. */
-  private async plannedDaysByTrip(
-    tripIds: string[],
-  ): Promise<Map<string, number>> {
-    if (!tripIds.length) return new Map();
-    const rows: { _id: string; days: number }[] = await this.itemModel
-      .aggregate([
-        { $match: { tripId: { $in: tripIds } } },
-        {
-          $group: { _id: '$tripId', dayIds: { $addToSet: '$itineraryDayId' } },
-        },
-        { $project: { days: { $size: '$dayIds' } } },
-      ])
-      .exec();
-    return new Map(rows.map((r) => [r._id, r.days]));
+  private plannedDaysByTrip(tripIds: string[]): Promise<Map<string, number>> {
+    return plannedDaysByTrip(this.itemModel, tripIds);
+  }
+
+  private async fullyPlanned(trip: TripDocument, startDate: string, endDate: string) {
+    const planned = await this.plannedDaysByTrip([trip._id]);
+    return isFullyPlanned(planned.get(trip._id) ?? 0, startDate, endDate);
   }
 
   private formatTrip(trip: TripDocument, plannedDays?: number) {
@@ -189,9 +184,12 @@ export class TripsService {
 
   async getById(userId: string, tripId: string) {
     const { trip } = await this.tripAccess.assertTripAccess(tripId, userId);
-    await syncTripStatus(trip);
     const planned = await this.plannedDaysByTrip([trip._id]);
-    return this.formatTrip(trip, planned.get(trip._id) ?? 0);
+    const plannedDays = planned.get(trip._id) ?? 0;
+    await syncTripStatus(trip, {
+      fullyPlanned: isFullyPlanned(plannedDays, trip.startDate, trip.endDate),
+    });
+    return this.formatTrip(trip, plannedDays);
   }
 
   async update(userId: string, tripId: string, dto: UpdateTripDto) {
@@ -216,10 +214,12 @@ export class TripsService {
     trip.startDate = newStart;
     trip.endDate = newEnd;
     // New dates can expire a planning trip, bring an expired one back, or move
-    // Upcoming / Ongoing / Completed to match the calendar.
+    // Upcoming / Ongoing / Completed to match the calendar. A fully planned
+    // trip on its start day (or later in the trip) becomes Ongoing.
+    const opts = { fullyPlanned: await this.fullyPlanned(trip, newStart, newEnd) };
     trip.status = datesChanged
-      ? statusAfterDateChange(trip.status, newStart, newEnd)
-      : dateStatus(trip.status, newStart, newEnd);
+      ? statusAfterDateChange(trip.status, newStart, newEnd, undefined, opts)
+      : dateStatus(trip.status, newStart, newEnd, undefined, opts);
 
     await trip.save();
     return this.formatTrip(trip);
@@ -234,7 +234,11 @@ export class TripsService {
       TripRole.OWNER,
       TripRole.EDITOR,
     ]);
-    trip.status = dateStatus(dto.status, trip.startDate, trip.endDate);
+    trip.status = dateStatus(dto.status, trip.startDate, trip.endDate, undefined, {
+      fullyPlanned:
+        dto.status === TripStatus.PLANNING &&
+        (await this.fullyPlanned(trip, trip.startDate, trip.endDate)),
+    });
     await trip.save();
     return this.formatTrip(trip);
   }

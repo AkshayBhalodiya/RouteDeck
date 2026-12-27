@@ -1845,6 +1845,46 @@ describe('RouteDeck Backend End-to-End Tests (MongoDB)', () => {
         .expect(200);
       expect(renamed.body.data.status).toBe('UPCOMING');
     });
+
+    // Fills `days` itinerary days with one stop each, straight in the DB.
+    const planDays = async (tripId: string, days: number) => {
+      for (let n = 1; n <= days; n++) {
+        const dayId = `${tripId}-d${n}`;
+        await connection.collection('itinerary_days').insertOne({ _id: dayId as any, tripId, dayNumber: n, title: `Day ${n}` });
+        await connection.collection('itinerary_items').insertOne({ _id: `${dayId}-i` as any, tripId, itineraryDayId: dayId, name: 'Stop', type: 'ACTIVITY', displayOrder: 0 });
+      }
+    };
+    afterAll(async () => {
+      await connection.collection('itinerary_days').deleteMany({ tripId: { $in: made } });
+      await connection.collection('itinerary_items').deleteMany({ tripId: { $in: made } });
+    });
+
+    it('a fully planned PLANNING trip becomes ONGOING on its start day; a partly planned one stays PLANNING', async () => {
+      const full = await createTrip(ymd(0), ymd(2)); // 3 days
+      const partly = await createTrip(ymd(0), ymd(2));
+      await planDays(full.id, 3);
+      await planDays(partly.id, 2);
+      expect(await statusOf(full.id)).toBe('ONGOING');
+      expect(await statusOf(partly.id)).toBe('PLANNING');
+
+      const future = await createTrip(ymd(3), ymd(4));
+      await planDays(future.id, 2);
+      expect(await statusOf(future.id)).toBe('PLANNING');
+    });
+
+    it('the sweep starts fully planned trips instead of expiring them; unplanned ones still expire', async () => {
+      const full = await createTrip(ymd(4), ymd(6));
+      const partly = await createTrip(ymd(4), ymd(6));
+      await planDays(full.id, 3);
+      await planDays(partly.id, 1);
+      await moveDates(full.id, ymd(-1), ymd(1));
+      await moveDates(partly.id, ymd(-1), ymd(1));
+
+      await app.get(TripsService).advanceStatusesByDate();
+      const col = connection.collection('trips');
+      expect((await col.findOne({ _id: full.id as any }))?.status).toBe('ONGOING');
+      expect((await col.findOne({ _id: partly.id as any }))?.status).toBe('EXPIRED');
+    });
   });
 
   describe('14. Best time to visit, seasons and crowds', () => {
