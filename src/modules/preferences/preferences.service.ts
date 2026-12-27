@@ -50,7 +50,8 @@ export class PreferencesService {
       update.preferredCurrency = dto.preferredCurrency.toUpperCase();
     } else if (dto.homeCountry) {
       const existing = await this.prefModel.findOne({ userId }).exec();
-      if (!existing?.preferredCurrency || existing.preferredCurrency === 'USD') {
+      // Only replace the sign-up default (INR now, USD for older accounts), never a currency the user picked.
+      if (!existing?.preferredCurrency || ['INR', 'USD'].includes(existing.preferredCurrency)) {
         const mapped = COUNTRY_CURRENCY_MAP[dto.homeCountry.toUpperCase()];
         if (mapped) {
           update.preferredCurrency = mapped;
@@ -91,6 +92,6 @@ export class PreferencesService {
     if (pref?.homeCountry && COUNTRY_CURRENCY_MAP[pref.homeCountry]) {
       return COUNTRY_CURRENCY_MAP[pref.homeCountry];
     }
-    return 'USD';
+    return 'INR';
   }
 }

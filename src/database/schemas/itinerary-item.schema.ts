@@ -57,7 +57,7 @@ export class ItineraryItem {
   @Prop({ type: Number, default: 0, min: 0 })
   estimatedCost: number;
 
-  @Prop({ type: String, default: 'USD', uppercase: true, maxlength: 3 })
+  @Prop({ type: String, default: 'INR', uppercase: true, maxlength: 3 })
   currency: string;
 
   @Prop({ type: Number, default: 1 })

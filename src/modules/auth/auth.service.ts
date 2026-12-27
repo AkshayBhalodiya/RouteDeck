@@ -138,7 +138,7 @@ export class AuthService {
 
     await this.prefModel.create({
       userId: user._id,
-      preferredCurrency: 'USD',
+      preferredCurrency: 'INR',
       preferredLanguage: 'en',
     });
 

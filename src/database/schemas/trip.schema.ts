@@ -53,7 +53,7 @@ export class Trip {
   @Prop({ type: Number, default: 0, min: 0 })
   budgetAmount: number;
 
-  @Prop({ type: String, default: 'USD', uppercase: true, maxlength: 3 })
+  @Prop({ type: String, default: 'INR', uppercase: true, maxlength: 3 })
   budgetCurrency: string;
 
   @Prop({ type: Number, default: 1, min: 1 })

@@ -396,7 +396,7 @@ export function planItinerary(input: PlannerInput): PlanResult {
       longitude: null,
       locationName: null,
       estimatedCost: 0,
-      currency: (input.currency || 'USD').toUpperCase(),
+      currency: (input.currency || 'INR').toUpperCase(),
     };
   };
   let arrivalDayFree = false;
@@ -419,7 +419,7 @@ export function planItinerary(input: PlannerInput): PlanResult {
       longitude: p.longitude,
       locationName: p.address || p.name,
       estimatedCost: type === ItineraryItemType.PLACE ? cost.amount : 0,
-      currency: (cost.currency || input.currency || 'USD').toUpperCase(),
+      currency: (cost.currency || input.currency || 'INR').toUpperCase(),
     };
   };
 
@@ -461,7 +461,7 @@ export function planItinerary(input: PlannerInput): PlanResult {
           longitude: null,
           locationName: null,
           estimatedCost: 0,
-          currency: (input.currency || 'USD').toUpperCase(),
+          currency: (input.currency || 'INR').toUpperCase(),
         });
         t += LUNCH_MINUTES;
       }

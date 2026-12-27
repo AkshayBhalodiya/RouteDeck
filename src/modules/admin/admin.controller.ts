@@ -246,11 +246,11 @@ export class AdminCreateTripDto {
   @Min(0)
   budgetAmount?: number = 0;
 
-  @ApiPropertyOptional({ default: 'USD' })
+  @ApiPropertyOptional({ default: 'INR' })
   @IsOptional()
   @IsString()
   @Length(3, 3)
-  budgetCurrency?: string = 'USD';
+  budgetCurrency?: string = 'INR';
 
   @ApiPropertyOptional({ default: 1 })
   @IsOptional()
@@ -1227,7 +1227,7 @@ export class AdminController {
       startDate: dto.startDate,
       endDate: dto.endDate,
       budgetAmount: dto.budgetAmount ?? 0,
-      budgetCurrency: (dto.budgetCurrency || 'USD').toUpperCase(),
+      budgetCurrency: (dto.budgetCurrency || 'INR').toUpperCase(),
       travelersCount: dto.travelersCount ?? 1,
       status: dateStatus(dto.status || TripStatus.PLANNING, dto.startDate, dto.endDate),
     });
@@ -1431,7 +1431,7 @@ export class AdminController {
       title: body.title,
       category: body.category || ExpenseCategory.OTHER,
       amount: Number(body.amount),
-      currency: (body.currency || 'USD').toUpperCase(),
+      currency: (body.currency || 'INR').toUpperCase(),
       expenseDate: body.expenseDate,
       paidBy: adminId,
       createdBy: adminId,
