@@ -456,6 +456,82 @@ describe('RouteDeck Backend End-to-End Tests (MongoDB)', () => {
         .expect(200);
     });
 
+    it('Sharing: pending invites show in members, can be cancelled, and reach people who sign up later', async () => {
+      const auth = { Authorization: `Bearer ${userToken}` };
+      const newcomerEmail = `e2e.newcomer.${runId}@routedeck.test`;
+      const otherEmail = `e2e.other.${runId}@routedeck.test`;
+
+      const inv = await request(app.getHttpServer())
+        .post(`/api/v1/trips/${tripId}/invitations`)
+        .set(auth)
+        .send({ email: newcomerEmail, role: TripRole.EDITOR })
+        .expect(201);
+      expect(inv.body.data.hasAccount).toBe(false);
+
+      // Inviting the same email again while it is pending is refused.
+      await request(app.getHttpServer())
+        .post(`/api/v1/trips/${tripId}/invitations`)
+        .set(auth)
+        .send({ email: newcomerEmail, role: TripRole.EDITOR })
+        .expect(409);
+
+      const other = await request(app.getHttpServer())
+        .post(`/api/v1/trips/${tripId}/invitations`)
+        .set(auth)
+        .send({ email: otherEmail, role: TripRole.VIEWER })
+        .expect(201);
+
+      const members = await request(app.getHttpServer())
+        .get(`/api/v1/trips/${tripId}/members`)
+        .set(auth)
+        .expect(200);
+      const pending = members.body.data.filter((m: any) => m.status === 'PENDING');
+      expect(pending.map((m: any) => m.email).sort()).toEqual([newcomerEmail, otherEmail].sort());
+      expect(pending.every((m: any) => m.userId === null && m.invitationId)).toBe(true);
+
+      // Viewers can't cancel; the owner can.
+      await request(app.getHttpServer())
+        .delete(`/api/v1/trips/${tripId}/invitations/${other.body.data.invitationId}`)
+        .set('Authorization', `Bearer ${friendToken}`)
+        .expect(403);
+      await request(app.getHttpServer())
+        .delete(`/api/v1/trips/${tripId}/invitations/${other.body.data.invitationId}`)
+        .set(auth)
+        .expect(200);
+
+      // An expired invite no longer blocks a new one.
+      await connection
+        .collection('trip_invitations')
+        .updateOne({ _id: inv.body.data.invitationId as any }, { $set: { expiresAt: new Date(Date.now() - 1000) } });
+      const again = await request(app.getHttpServer())
+        .post(`/api/v1/trips/${tripId}/invitations`)
+        .set(auth)
+        .send({ email: newcomerEmail, role: TripRole.EDITOR })
+        .expect(201);
+
+      // The newcomer signs up later: the invitation is in their list and notifications.
+      const reg = await request(app.getHttpServer())
+        .post('/api/v1/auth/register')
+        .send({ displayName: 'E2E Newcomer', email: newcomerEmail, password })
+        .expect(201);
+      const newcomer = { Authorization: `Bearer ${reg.body.data.accessToken}` };
+      const mine = await request(app.getHttpServer()).get('/api/v1/trips/invitations').set(newcomer).expect(200);
+      expect(mine.body.data.map((i: any) => i.invitationId)).toEqual([again.body.data.invitationId]);
+      const notes = await request(app.getHttpServer()).get('/api/v1/notifications').set(newcomer).expect(200);
+      expect(notes.body.data.some((n: any) => n.type === 'TRIP_INVITATION' && n.metadata?.tripId === tripId)).toBe(true);
+
+      await request(app.getHttpServer())
+        .post(`/api/v1/trips/invitations/${again.body.data.invitationId}/accept`)
+        .set(newcomer)
+        .expect(201);
+      const trips = await request(app.getHttpServer()).get('/api/v1/trips').set(newcomer).expect(200);
+      expect(trips.body.data.map((t: any) => t.id)).toContain(tripId);
+
+      await connection.collection('users').deleteMany({ email: newcomerEmail });
+      await connection.collection('trip_members').deleteMany({ userId: reg.body.data.user.id });
+      await connection.collection('trip_invitations').deleteMany({ tripId });
+    });
+
     it('Itinerary: add day, add items, reorder items', async () => {
       const dayRes = await request(app.getHttpServer())
         .post(`/api/v1/trips/${tripId}/itinerary/days`)

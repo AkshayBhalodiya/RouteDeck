@@ -32,6 +32,37 @@ import {
   UpdateMemberRoleDto,
 } from './dto/trip-members.dto';
 
+const roleWords: Record<string, string> = {
+  [TripRole.EDITOR]: 'plan it with them (you can edit the plan, budget and notes)',
+  [TripRole.VIEWER]: 'see the plan',
+};
+
+/** The email sent with an invitation: who invited them and how to join in the app. */
+export function invitationEmail(p: {
+  to: string;
+  inviterName: string;
+  tripName: string;
+  role: TripRole;
+  hasAccount: boolean;
+}) {
+  const how = p.hasAccount
+    ? 'Open the RouteDeck app and go to My Trips. Tap "You\'re invited to a trip" to accept.'
+    : `Install the RouteDeck app and sign up with this email address (${p.to}). ` +
+      'The invitation will be waiting in My Trips.';
+  const text = [
+    `${p.inviterName} invited you to the trip "${p.tripName}" on RouteDeck, so you can ${roleWords[p.role] ?? 'see the plan'}.`,
+    '',
+    how,
+    '',
+    'The invitation is open for 7 days.',
+  ].join('\n');
+  return {
+    to: p.to,
+    subject: `${p.inviterName} invited you to "${p.tripName}" on RouteDeck`,
+    text,
+  };
+}
+
 @Injectable()
 export class TripMembersService {
   constructor(
@@ -71,6 +102,8 @@ export class TripMembersService {
       }
     }
 
+    // An expired invite no longer blocks inviting the same person again.
+    await this.expireOld({ tripId, email });
     const existingInvite = await this.invitationModel
       .findOne({
         tripId,
@@ -79,7 +112,7 @@ export class TripMembersService {
       })
       .exec();
     if (existingInvite) {
-      throw new ConflictException('A pending invitation already exists for this email');
+      throw new ConflictException('This person is already invited to this trip');
     }
 
     const invitation = await this.invitationModel.create({
@@ -102,11 +135,16 @@ export class TripMembersService {
       });
     }
 
-    await this.notificationsService.sendEmail({
-      to: email,
-      subject: `You are invited to ${trip.name} on RouteDeck`,
-      text: `You have been invited to join "${trip.name}" on RouteDeck as ${dto.role}.`,
-    });
+    const inviter = await this.userModel.findById(userId).exec();
+    const mail = await this.notificationsService.sendEmail(
+      invitationEmail({
+        to: email,
+        inviterName: inviter?.displayName || 'A friend',
+        tripName: trip.name,
+        role: dto.role,
+        hasAccount: Boolean(invitedUser),
+      }),
+    );
 
     return {
       invitationId: invitation._id,
@@ -114,34 +152,125 @@ export class TripMembersService {
       email: invitation.email,
       role: invitation.role,
       status: invitation.status,
+      // Tells the app whether the person can already see it in RouteDeck and whether an email went out.
+      hasAccount: Boolean(invitedUser),
+      emailSent: mail.delivered,
     };
   }
 
+  /** Cancels a pending invitation. Same people who may invite may cancel. */
+  async cancelInvitation(userId: string, tripId: string, invitationId: string) {
+    const { member } = await this.tripAccess.assertTripAccess(tripId, userId, [
+      TripRole.OWNER,
+      TripRole.EDITOR,
+    ]);
+    if (member.role === TripRole.EDITOR && !member.canInvite) {
+      throw new ForbiddenException('Editors are not allowed to manage invitations on this trip');
+    }
+    const deleted = await this.invitationModel
+      .findOneAndDelete({ _id: invitationId, tripId, status: InvitationStatus.PENDING })
+      .exec();
+    if (!deleted) {
+      throw new NotFoundException('Pending invitation not found');
+    }
+    return null;
+  }
+
+  /**
+   * Links pending invitations sent to this email before the person had an account, and
+   * puts each one in their notifications. Called after sign-up.
+   */
+  async claimInvitationsForNewUser(userId: string, email: string) {
+    const normalized = email.trim().toLowerCase();
+    await this.expireOld({ email: normalized });
+    const invitations = await this.invitationModel
+      .find({ email: normalized, status: InvitationStatus.PENDING })
+      .exec();
+    for (const invitation of invitations) {
+      invitation.invitedUserId = userId;
+      await invitation.save();
+      const trip = await this.tripModel
+        .findOne({ _id: invitation.tripId, deletedAt: null })
+        .exec();
+      if (!trip) continue;
+      await this.notificationsService.createNotification({
+        userId,
+        type: NotificationType.TRIP_INVITATION,
+        title: 'Trip Invitation',
+        message: `You have been invited to collaborate on "${trip.name}" as ${invitation.role}.`,
+        metadata: { tripId: trip._id, invitationId: invitation._id },
+      });
+    }
+    return invitations.length;
+  }
+
+  /** Marks pending invitations past their expiry date as EXPIRED. */
+  private async expireOld(filter: Record<string, unknown>) {
+    await this.invitationModel
+      .updateMany(
+        { ...filter, status: InvitationStatus.PENDING, expiresAt: { $lt: new Date() } },
+        { $set: { status: InvitationStatus.EXPIRED } },
+      )
+      .exec();
+  }
+
+  /**
+   * Members of the trip, then invitations that are still waiting for an answer
+   * (status PENDING, userId null, invitationId set), so the inviter can see and cancel them.
+   */
   async listMembers(userId: string, tripId: string) {
     await this.tripAccess.assertTripAccess(tripId, userId);
 
     const members = await this.memberModel.find({ tripId }).exec();
-    const userIds = members.map((m) => m.userId);
+    await this.expireOld({ tripId });
+    const invitations = await this.invitationModel
+      .find({ tripId, status: InvitationStatus.PENDING })
+      .sort({ createdAt: 1 })
+      .exec();
+    const userIds = [
+      ...members.map((m) => m.userId),
+      ...invitations.map((i) => i.invitedUserId).filter((id): id is string => Boolean(id)),
+    ];
     const users = await this.userModel
       .find({ _id: { $in: userIds } })
       .exec();
     const userMap = new Map(users.map((u) => [u._id, u]));
 
-    return members.map((m) => {
+    const active = members.map((m) => {
       const u = userMap.get(m.userId);
       return {
         id: m._id,
         userId: m.userId,
+        invitationId: null,
         displayName: u?.displayName || 'Unknown',
         email: u?.email || null,
         profileImageUrl: u?.profileImageUrl || null,
         role: m.role,
+        status: InvitationStatus.ACCEPTED,
         joinedAt: m.joinedAt,
       };
     });
+    const pending = invitations.map((i) => {
+      const u = i.invitedUserId ? userMap.get(i.invitedUserId) : undefined;
+      return {
+        id: i._id,
+        userId: null,
+        invitationId: i._id,
+        displayName: u?.displayName || i.email,
+        email: i.email,
+        profileImageUrl: u?.profileImageUrl || null,
+        role: i.role,
+        status: InvitationStatus.PENDING,
+        hasAccount: Boolean(u),
+        expiresAt: i.expiresAt,
+        joinedAt: null,
+      };
+    });
+    return [...active, ...pending];
   }
 
   async listMyInvitations(userId: string, email: string) {
+    await this.expireOld({ $or: [{ invitedUserId: userId }, { email: email.toLowerCase() }] });
     const invitations = await this.invitationModel
       .find({
         $or: [{ invitedUserId: userId }, { email: email.toLowerCase() }],

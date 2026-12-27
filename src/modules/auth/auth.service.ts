@@ -40,6 +40,7 @@ import {
 } from '../../database/schemas/user-preference.schema';
 import { User, UserDocument } from '../../database/schemas/user.schema';
 import { NotificationsService } from '../notifications/notifications.service';
+import { TripMembersService } from '../trip-members/trip-members.service';
 import {
   DeactivateAccountDto,
   DeleteAccountDto,
@@ -69,6 +70,7 @@ export class AuthService {
     private readonly jwtService: JwtService,
     private readonly configService: ConfigService,
     private readonly notificationsService: NotificationsService,
+    private readonly tripMembersService: TripMembersService,
   ) {}
 
   private normalizeEmail(email: string): string {
@@ -156,6 +158,12 @@ export class AuthService {
       subject: 'Welcome to RouteDeck!',
       text: `Hi ${user.displayName}, welcome to RouteDeck!`,
     });
+
+    // Trips this email was invited to before the account existed.
+    // Best effort: sign-up must not fail because of this.
+    await this.tripMembersService
+      .claimInvitationsForNewUser(user._id, user.email)
+      .catch((err: Error) => this.logger.warn(`Could not link invitations: ${err.message}`));
 
     return {
       user: {
