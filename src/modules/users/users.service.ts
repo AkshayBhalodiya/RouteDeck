@@ -4,7 +4,6 @@ import {
   NotFoundException,
   UnauthorizedException,
 } from '@nestjs/common';
-import { ConfigService } from '@nestjs/config';
 import { InjectModel } from '@nestjs/mongoose';
 import { Model } from 'mongoose';
 import { hashPassword, verifyPassword } from '../../common/utils/crypto.util';
@@ -13,6 +12,8 @@ import {
   RefreshTokenDocument,
 } from '../../database/schemas/refresh-token.schema';
 import { User, UserDocument } from '../../database/schemas/user.schema';
+import { MediaFile, MediaFileDocument } from '../../database/schemas/media-file.schema';
+import { readImageInfo } from '../../common/utils/image-info.util';
 import { ChangePasswordDto, UpdateProfileDto } from './dto/users.dto';
 
 @Injectable()
@@ -21,7 +22,8 @@ export class UsersService {
     @InjectModel(User.name) private readonly userModel: Model<UserDocument>,
     @InjectModel(RefreshToken.name)
     private readonly refreshTokenModel: Model<RefreshTokenDocument>,
-    private readonly configService: ConfigService,
+    @InjectModel(MediaFile.name)
+    private readonly mediaModel: Model<MediaFileDocument>,
   ) {}
 
   async getProfile(userId: string) {
@@ -86,15 +88,41 @@ export class UsersService {
     return null;
   }
 
-  async updateProfileImage(userId: string, filename: string) {
-    const appUrl =
-      this.configService.get<string>('appUrl') || 'http://localhost:3000';
-    const imageUrl = `${appUrl}/uploads/profiles/${filename}`;
+  /**
+   * Saves a profile photo in MongoDB (served by GET /api/v1/media/:id) and
+   * points the user at it. The user's previous uploaded photo is deleted.
+   */
+  async updateProfileImage(userId: string, data: Buffer, baseUrl: string) {
+    // Check the bytes, not the file name or the client's content type.
+    const info = readImageInfo(data);
+    if (!info) {
+      throw new BadRequestException('Only JPEG, PNG, and WEBP images are allowed');
+    }
+    const existing = await this.userModel.findById(userId).select('profileImageUrl').exec();
+    if (!existing) {
+      throw new NotFoundException('User not found');
+    }
+    const media = await this.mediaModel.create({
+      contentType: info.type,
+      size: data.length,
+      width: info.width,
+      height: info.height,
+      data,
+      originalName: null,
+      purpose: 'PROFILE',
+      uploadedBy: userId,
+    });
+    const imageUrl = `${baseUrl}/api/v1/media/${media._id}.${info.ext}`;
     const user = await this.userModel
       .findByIdAndUpdate(userId, { profileImageUrl: imageUrl }, { new: true })
       .exec();
     if (!user) {
+      await this.mediaModel.deleteOne({ _id: media._id }).exec();
       throw new NotFoundException('User not found');
+    }
+    const oldId = existing.profileImageUrl?.match(/\/api\/v1\/media\/([\w-]+)\.\w+$/)?.[1];
+    if (oldId && oldId !== media._id) {
+      await this.mediaModel.deleteOne({ _id: oldId, uploadedBy: userId, purpose: 'PROFILE' }).exec();
     }
     return {
       id: user._id,

@@ -6,7 +6,7 @@ import { baseSchemaOptions } from './schema-options';
 export type MediaFileDocument = MediaFile & Document<string>;
 
 /**
- * An image uploaded in the admin console. Stored in MongoDB so uploads work on
+ * An image uploaded in the admin console, or a user's profile photo. Stored in MongoDB so uploads work on
  * hosts without a writable disk (Vercel). Served by GET /api/v1/media/:id.
  */
 @Schema({ ...baseSchemaOptions, collection: 'media_files' })
@@ -31,6 +31,10 @@ export class MediaFile {
 
   @Prop({ type: String, default: null })
   originalName: string | null;
+
+  /** 'PROFILE' for a user's profile photo (replaced on each upload); null for place photos. */
+  @Prop({ type: String, default: null })
+  purpose: string | null;
 
   @Prop({ type: String, required: true, index: true })
   uploadedBy: string;

@@ -95,6 +95,7 @@ describe('RouteDeck Backend End-to-End Tests (MongoDB)', () => {
           value: { $regex: `^E2E_${runId}` },
         }),
         connection.collection('media_files').deleteMany({ originalName: { $regex: `^e2e-${runId}` } }),
+        connection.collection('media_files').deleteMany({ purpose: 'PROFILE', uploadedBy: userId }),
         connection.collection('place_reports').deleteMany({
           userId: { $in: [userId, friendId] },
         }),
@@ -200,6 +201,44 @@ describe('RouteDeck Backend End-to-End Tests (MongoDB)', () => {
         .send({ displayName: 'E2E Updated' })
         .expect(200);
       expect(res.body.data.displayName).toBe('E2E Updated');
+    });
+
+    it('POST /api/v1/users/me/profile-image -> stores the photo in the DB, serves it, and replaces the old one', async () => {
+      const png = (w: number, h: number) => {
+        const b = Buffer.alloc(64);
+        Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]).copy(b, 0);
+        b.writeUInt32BE(13, 8);
+        b.write('IHDR', 12, 'ascii');
+        b.writeUInt32BE(w, 16);
+        b.writeUInt32BE(h, 20);
+        return b;
+      };
+      const upload = (file: Buffer, contentType = 'image/png') =>
+        request(app.getHttpServer())
+          .post('/api/v1/users/me/profile-image')
+          .set('Authorization', `Bearer ${userToken}`)
+          .attach('file', file, { filename: 'avatar.png', contentType });
+
+      const first = await upload(png(400, 400)).expect(201);
+      expect(first.body.data.profileImageUrl).toMatch(/\/api\/v1\/media\/[\w-]+\.png$/);
+      const firstPath = new URL(first.body.data.profileImageUrl).pathname;
+      const img = await request(app.getHttpServer()).get(firstPath).expect(200);
+      expect(img.headers['content-type']).toBe('image/png');
+
+      const me = await request(app.getHttpServer())
+        .get('/api/v1/users/me')
+        .set('Authorization', `Bearer ${userToken}`)
+        .expect(200);
+      expect(me.body.data.profileImageUrl).toBe(first.body.data.profileImageUrl);
+
+      // A new photo replaces the old one, which is deleted.
+      const second = await upload(png(300, 300)).expect(201);
+      expect(second.body.data.profileImageUrl).not.toBe(first.body.data.profileImageUrl);
+      await request(app.getHttpServer()).get(new URL(second.body.data.profileImageUrl).pathname).expect(200);
+      await request(app.getHttpServer()).get(firstPath).expect(404);
+
+      // Bytes are checked, not the declared type.
+      await upload(Buffer.from('not an image at all, just some text here'), 'image/jpeg').expect(400);
     });
 
     it('PUT /api/v1/users/me/preferences -> saves homeCountry & currency', async () => {
