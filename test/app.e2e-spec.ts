@@ -462,6 +462,19 @@ describe('RouteDeck Backend End-to-End Tests (MongoDB)', () => {
         .set('Authorization', `Bearer ${userToken}`)
         .expect(200);
       expect(itin.body.data.days[0].items[0].id).toBe(item2Id);
+
+      // Two stops on one day count as one planned day, in the list and on the trip.
+      const list = await request(app.getHttpServer())
+        .get('/api/v1/trips')
+        .set('Authorization', `Bearer ${userToken}`)
+        .expect(200);
+      const listed = list.body.data.find((t: any) => t.id === tripId);
+      expect(listed.plannedDays).toBe(1);
+      const one = await request(app.getHttpServer())
+        .get(`/api/v1/trips/${tripId}`)
+        .set('Authorization', `Bearer ${userToken}`)
+        .expect(200);
+      expect(one.body.data.plannedDays).toBe(1);
     });
 
     it('Notes: private note is hidden from other members', async () => {
