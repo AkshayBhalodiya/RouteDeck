@@ -73,7 +73,24 @@ export class TripsService {
     }
   }
 
-  private formatTrip(trip: TripDocument) {
+  /** Number of itinerary days with at least one stop, per trip id. */
+  private async plannedDaysByTrip(
+    tripIds: string[],
+  ): Promise<Map<string, number>> {
+    if (!tripIds.length) return new Map();
+    const rows: { _id: string; days: number }[] = await this.itemModel
+      .aggregate([
+        { $match: { tripId: { $in: tripIds } } },
+        {
+          $group: { _id: '$tripId', dayIds: { $addToSet: '$itineraryDayId' } },
+        },
+        { $project: { days: { $size: '$dayIds' } } },
+      ])
+      .exec();
+    return new Map(rows.map((r) => [r._id, r.days]));
+  }
+
+  private formatTrip(trip: TripDocument, plannedDays?: number) {
     return {
       id: trip._id,
       name: trip.name,
@@ -88,6 +105,8 @@ export class TripsService {
       travelersCount: trip.travelersCount,
       travel: trip.travel ?? null,
       cities: trip.cities?.length ? trip.cities : null,
+      // Itinerary days that have at least one stop; only list and get fill it.
+      plannedDays: plannedDays ?? null,
       description: trip.description,
       ownerId: trip.ownerId,
       createdAt: trip.createdAt,
@@ -161,8 +180,9 @@ export class TripsService {
       this.tripModel.countDocuments(filter),
     ]);
 
+    const planned = await this.plannedDaysByTrip(trips.map((t) => t._id));
     return {
-      data: trips.map((t) => this.formatTrip(t)),
+      data: trips.map((t) => this.formatTrip(t, planned.get(t._id) ?? 0)),
       meta: buildPaginationMeta(page, limit, total),
     };
   }
@@ -170,7 +190,8 @@ export class TripsService {
   async getById(userId: string, tripId: string) {
     const { trip } = await this.tripAccess.assertTripAccess(tripId, userId);
     await syncTripStatus(trip);
-    return this.formatTrip(trip);
+    const planned = await this.plannedDaysByTrip([trip._id]);
+    return this.formatTrip(trip, planned.get(trip._id) ?? 0);
   }
 
   async update(userId: string, tripId: string, dto: UpdateTripDto) {
