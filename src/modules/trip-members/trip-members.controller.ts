@@ -69,6 +69,17 @@ export class TripMembersController {
     return this.tripMembersService.inviteMember(userId, tripId, dto);
   }
 
+  @Delete(':id/invitations/:invitationId')
+  @ResponseMessage('Invitation cancelled')
+  @ApiOperation({ summary: 'Cancel a pending invitation (Owner, or Editor who may invite)' })
+  cancelInvitation(
+    @CurrentUser('id') userId: string,
+    @Param('id') tripId: string,
+    @Param('invitationId') invitationId: string,
+  ) {
+    return this.tripMembersService.cancelInvitation(userId, tripId, invitationId);
+  }
+
   @Get(':id/members')
   @ResponseMessage('Trip members retrieved successfully')
   @ApiOperation({ summary: 'List trip members' })
