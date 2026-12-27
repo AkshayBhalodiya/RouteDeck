@@ -128,18 +128,32 @@ async function initSession() {
     $('app-view').classList.add('hidden');
     return;
   }
+  // Start the dashboard's requests now, alongside /auth/me, instead of one after the other.
+  // The role comes from the saved token only to decide what to ask for; the server still checks it.
+  const role = tokenRole();
+  if (STAFF_ROLES.includes(role)) {
+    dashboardPrefetch = fetchDashboard(role === 'ADMIN');
+    dashboardPrefetch.catch(() => {});
+    // After the rest of this file has run: the counts use state declared further down.
+    queueMicrotask(() => {
+      loadReportCounts();
+      loadFeedbackCounts();
+    });
+  }
   try {
     const me = await api('/auth/me');
     if (!STAFF_ROLES.includes(me.data.role)) {
       throw new Error('Admin or editor access required');
     }
     currentUser = me.data;
+    if (me.data.role !== role) dashboardPrefetch = null; // role changed since sign-in: ask again
     document.body.classList.toggle('is-editor', !isAdmin());
     $('admin-email-label').textContent = `${me.data.email}${isAdmin() ? '' : ' · Editor'}`;
     $('login-view').classList.add('hidden');
     $('app-view').classList.remove('hidden');
     switchTab('dashboard');
   } catch {
+    dashboardPrefetch = null;
     accessToken = '';
     localStorage.removeItem('rd_admin_token');
     $('login-view').classList.remove('hidden');
@@ -147,12 +161,36 @@ async function initSession() {
   }
 }
 
-async function loadDashboard() {
+/** Role claim of the saved access token, or null. Used only to start requests early. */
+function tokenRole() {
   try {
-    const [dash, logs] = await Promise.all([
-      api('/admin/dashboard'),
-      isAdmin() ? api('/admin/audit-logs?limit=10') : Promise.resolve({ data: [] }),
-    ]);
+    const part = accessToken.split('.')[1].replace(/-/g, '+').replace(/_/g, '/');
+    return JSON.parse(atob(part.padEnd(Math.ceil(part.length / 4) * 4, '='))).role || null;
+  } catch {
+    return null;
+  }
+}
+
+/** Requests started at sign-in, before the dashboard tab opens; used once. */
+let dashboardPrefetch = null;
+
+function fetchDashboard(admin) {
+  return Promise.all([
+    api('/admin/dashboard'),
+    admin ? api('/admin/audit-logs?limit=10') : Promise.resolve({ data: [] }),
+  ]);
+}
+
+async function loadDashboard() {
+  const prefetched = dashboardPrefetch;
+  dashboardPrefetch = null;
+  // The counts load beside the stats, not after them (at sign-in they have already started).
+  if (!prefetched) {
+    loadReportCounts();
+    loadFeedbackCounts();
+  }
+  try {
+    const [dash, logs] = await (prefetched || fetchDashboard(isAdmin()));
     $('stat-users').textContent = dash.data.usersCount;
     $('stat-destinations').textContent = dash.data.destinationsCount;
     $('stat-places').textContent = dash.data.placesCount;
@@ -161,8 +199,6 @@ async function loadDashboard() {
     $('stat-notifications').textContent = dash.data.notificationsCount ?? 0;
     $('stat-places-review').textContent = dash.data.placesInReviewCount ?? 0;
     $('stat-places-draft').textContent = dash.data.placesDraftCount ?? 0;
-    loadReportCounts();
-    loadFeedbackCounts();
 
     $('dashboard-audit-body').innerHTML = logs.data.length
       ? logs.data
