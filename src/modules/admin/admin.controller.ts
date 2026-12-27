@@ -561,12 +561,13 @@ export class AdminController {
       placesDraftCount,
       placesInReviewCount,
     ] = await Promise.all([
-      this.userModel.countDocuments({}),
-      this.destinationModel.countDocuments({}),
-      this.placeModel.countDocuments({}),
+      // Whole-collection totals come from collection metadata instead of scanning every document.
+      this.userModel.estimatedDocumentCount(),
+      this.destinationModel.estimatedDocumentCount(),
+      this.placeModel.estimatedDocumentCount(),
       this.tripModel.countDocuments({ deletedAt: null }),
-      this.aiJobModel.countDocuments({}),
-      this.notificationModel.countDocuments({}),
+      this.aiJobModel.estimatedDocumentCount(),
+      this.notificationModel.estimatedDocumentCount(),
       this.placeModel.countDocuments({ publishState: PlacePublishState.DRAFT }),
       this.placeModel.countDocuments({ publishState: PlacePublishState.IN_REVIEW }),
     ]);

@@ -65,12 +65,14 @@ export class MasterDataService implements OnModuleInit {
     @InjectModel(Place.name) private readonly placeModel: Model<PlaceDocument>,
   ) {}
 
-  async onModuleInit() {
-    try {
-      await this.ensureDefaults();
-    } catch (err: any) {
+  /** Seeding of built-in values started at boot; reads wait for it. */
+  private seeding: Promise<void> | null = null;
+
+  onModuleInit() {
+    // Not awaited, so a cold start doesn't wait for a database round trip before serving.
+    this.seeding = this.ensureDefaults().catch((err: any) => {
       this.logger.warn(`Could not seed place master data: ${err?.message || err}`);
-    }
+    });
   }
 
   /** Inserts built-in values that are missing. Never overwrites admin edits. */
@@ -91,6 +93,7 @@ export class MasterDataService implements OnModuleInit {
 
   private async all(): Promise<MasterDataItem[]> {
     if (this.cache && Date.now() - this.cache.at < CACHE_TTL_MS) return this.cache.items;
+    if (this.seeding) await this.seeding;
     const items = await this.itemModel.find({}).sort({ kind: 1, sortOrder: 1, label: 1 }).lean().exec();
     this.cache = { at: Date.now(), items: items as any };
     return this.cache.items;
@@ -104,6 +107,7 @@ export class MasterDataService implements OnModuleInit {
   }
 
   async list(kind?: MasterDataKind, withUsage = false) {
+    if (this.seeding) await this.seeding;
     const filter = kind ? { kind } : {};
     const items = await this.itemModel.find(filter).sort({ kind: 1, sortOrder: 1, label: 1 }).exec();
     const data = items.map((i) => i.toJSON() as Record<string, any>);
