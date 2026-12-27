@@ -7,6 +7,7 @@ import request = require('supertest');
 import { AppModule } from '../src/app.module';
 import { PlaceLookupService } from '../src/integrations/place-lookup/place-lookup.service';
 import { TripsService } from '../src/modules/trips/trips.service';
+import { todayDate } from '../src/modules/trips/trip-date-status';
 import {
   DestinationType,
   ExpenseCategory,
@@ -1702,7 +1703,7 @@ describe('RouteDeck Backend End-to-End Tests (MongoDB)', () => {
   describe('13. Trip statuses follow the calendar', () => {
     const made: string[] = [];
     const ymd = (offsetDays: number) =>
-      new Date(Date.now() + offsetDays * 86400000).toISOString().slice(0, 10);
+      todayDate(new Date(Date.now() + offsetDays * 86400000));
     const createTrip = async (start: string, end: string) => {
       const res = await request(app.getHttpServer())
         .post('/api/v1/trips')
@@ -1844,6 +1845,52 @@ describe('RouteDeck Backend End-to-End Tests (MongoDB)', () => {
         .send({ name: 'Renamed trip' })
         .expect(200);
       expect(renamed.body.data.status).toBe('UPCOMING');
+    });
+
+    // Fills `days` itinerary days with one stop each, straight in the DB.
+    const planDays = async (tripId: string, days: number) => {
+      for (let n = 1; n <= days; n++) {
+        const dayId = `${tripId}-d${n}`;
+        await connection.collection('itinerary_days').insertOne({ _id: dayId as any, tripId, dayNumber: n, title: `Day ${n}` });
+        await connection.collection('itinerary_items').insertOne({ _id: `${dayId}-i` as any, tripId, itineraryDayId: dayId, name: 'Stop', type: 'ACTIVITY', displayOrder: 0 });
+      }
+    };
+    afterAll(async () => {
+      await connection.collection('itinerary_days').deleteMany({ tripId: { $in: made } });
+      await connection.collection('itinerary_items').deleteMany({ tripId: { $in: made } });
+    });
+
+    it('"today" is the date in India: a new day starts at midnight IST, not 5:30 AM', () => {
+      expect(todayDate(new Date('2026-12-26T18:29:00Z'))).toBe('2026-12-26'); // 11:59 PM IST
+      expect(todayDate(new Date('2026-12-26T18:30:00Z'))).toBe('2026-12-27'); // midnight IST
+      expect(todayDate(new Date('2026-12-27T05:00:00Z'))).toBe('2026-12-27');
+    });
+
+    it('a fully planned PLANNING trip becomes ONGOING on its start day; a partly planned one stays PLANNING', async () => {
+      const full = await createTrip(ymd(0), ymd(2)); // 3 days
+      const partly = await createTrip(ymd(0), ymd(2));
+      await planDays(full.id, 3);
+      await planDays(partly.id, 2);
+      expect(await statusOf(full.id)).toBe('ONGOING');
+      expect(await statusOf(partly.id)).toBe('PLANNING');
+
+      const future = await createTrip(ymd(3), ymd(4));
+      await planDays(future.id, 2);
+      expect(await statusOf(future.id)).toBe('PLANNING');
+    });
+
+    it('the sweep starts fully planned trips instead of expiring them; unplanned ones still expire', async () => {
+      const full = await createTrip(ymd(4), ymd(6));
+      const partly = await createTrip(ymd(4), ymd(6));
+      await planDays(full.id, 3);
+      await planDays(partly.id, 1);
+      await moveDates(full.id, ymd(-1), ymd(1));
+      await moveDates(partly.id, ymd(-1), ymd(1));
+
+      await app.get(TripsService).advanceStatusesByDate();
+      const col = connection.collection('trips');
+      expect((await col.findOne({ _id: full.id as any }))?.status).toBe('ONGOING');
+      expect((await col.findOne({ _id: partly.id as any }))?.status).toBe('EXPIRED');
     });
   });
 
