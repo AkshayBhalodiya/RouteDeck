@@ -14,10 +14,13 @@ import { TripDocument } from '../../database/schemas/trip.schema';
  * - UPCOMING or ONGOING after its end date → COMPLETED.
  *
  * DRAFT, CANCELLED and ARCHIVED never change by date. Trip dates are plain
- * YYYY-MM-DD strings, so they compare as text. "Today" is the UTC date.
+ * YYYY-MM-DD strings, so they compare as text. "Today" is the date in India
+ * (IST, UTC+5:30, no daylight saving), so a new day starts at midnight IST.
  */
+const IST_OFFSET_MS = 330 * 60_000;
+
 export function todayDate(now: Date = new Date()): string {
-  return now.toISOString().slice(0, 10);
+  return new Date(now.getTime() + IST_OFFSET_MS).toISOString().slice(0, 10);
 }
 
 /** Number of calendar days from startDate to endDate, both included. */
