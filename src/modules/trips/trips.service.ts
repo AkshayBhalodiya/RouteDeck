@@ -110,7 +110,7 @@ export class TripsService {
       startDate: dto.startDate,
       endDate: dto.endDate,
       budgetAmount: dto.budget?.amount ?? 0,
-      budgetCurrency: (dto.budget?.currency || dest.localCurrency || 'USD').toUpperCase(),
+      budgetCurrency: (dto.budget?.currency || dest.localCurrency || 'INR').toUpperCase(),
       travelersCount: dto.travelersCount || 1,
       status: dateStatus(TripStatus.PLANNING, dto.startDate, dto.endDate),
       travel: cleanTravel(dto.travel),

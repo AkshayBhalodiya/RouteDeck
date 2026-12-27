@@ -486,7 +486,7 @@ export class AdminImportService {
         { col: 'parentSlug / parentDestinationId', note: 'Optional parent destination (slug may refer to a row earlier in the same file).' },
         { col: 'latitude / longitude', note: 'Required numbers.' },
         { col: 'timezone', note: 'Optional, default UTC. e.g. Asia/Kolkata' },
-        { col: 'localCurrency', note: 'Optional, default USD. 3-letter code.' },
+        { col: 'localCurrency', note: 'Optional, default INR. 3-letter code.' },
         { col: 'images', note: 'Optional. Multiple URLs separated by | or ;' },
         { col: 'featured', note: 'Optional. TRUE/FALSE, yes/no, 1/0' },
         { col: 'status', note: `Optional. ${Object.values(EntityStatus).join(', ')}` },
@@ -559,7 +559,7 @@ export class AdminImportService {
         { col: 'destinationSlug / destinationId', note: 'Required (one of).' },
         { col: 'startDate / endDate', note: 'Required. YYYY-MM-DD. endDate must be on or after startDate.' },
         { col: 'budgetAmount', note: 'Optional, default 0.' },
-        { col: 'budgetCurrency', note: 'Optional, default USD.' },
+        { col: 'budgetCurrency', note: 'Optional, default INR.' },
         { col: 'travelersCount', note: 'Optional, default 1.' },
         { col: 'status', note: `Optional. One of: ${Object.values(TripStatus).join(', ')}` },
       ];
@@ -868,7 +868,7 @@ export class AdminImportService {
           latitude: this.num(r.latitude, 'latitude'),
           longitude: this.num(r.longitude, 'longitude'),
           timezone: this.str(r.timezone) || 'UTC',
-          localCurrency: (this.str(r.localCurrency) || 'USD').toUpperCase(),
+          localCurrency: (this.str(r.localCurrency) || 'INR').toUpperCase(),
           imageUrl: this.str(r.imageUrl),
           images: imagesStr
             ? imagesStr.split(/[|;\n]/).map((s) => s.trim()).filter(Boolean)
@@ -1277,7 +1277,7 @@ export class AdminImportService {
     const results: ImportRowResult[] = [...orphans];
     const destIds = [...new Set([...bySlug.values()].map((p: any) => p.destinationId))];
     const dests = await this.destinationModel.find({ _id: { $in: destIds } }).select('localCurrency').lean().exec();
-    const currencyOf = new Map(dests.map((d: any) => [d._id, d.localCurrency || 'USD']));
+    const currencyOf = new Map(dests.map((d: any) => [d._id, d.localCurrency || 'INR']));
 
     for (const [slug, group] of groups) {
       const place = bySlug.get(slug);
@@ -1296,7 +1296,7 @@ export class AdminImportService {
             if (!labelIn && amount === undefined) continue; // flag / note only row
             if (!labelIn) throw new Error('label is required for a price');
             if (amount === undefined || amount < 0) throw new Error('amount must be 0 or more');
-            const currency = (this.str(r.currency) || currencyOf.get(place.destinationId) || 'USD').toUpperCase();
+            const currency = (this.str(r.currency) || currencyOf.get(place.destinationId) || 'INR').toUpperCase();
             if (!/^[A-Z]{3}$/.test(currency)) throw new Error('currency must be a 3-letter code');
             prices.push({ label: labelIn, amount, currency });
           } catch (err: any) {
@@ -1383,7 +1383,7 @@ export class AdminImportService {
 
         const budgetAmount = this.num(r.budgetAmount, 'budgetAmount') ?? 0;
         if (budgetAmount < 0) throw new Error('budgetAmount cannot be negative');
-        const budgetCurrency = (this.str(r.budgetCurrency) || 'USD').toUpperCase();
+        const budgetCurrency = (this.str(r.budgetCurrency) || 'INR').toUpperCase();
         if (!/^[A-Z]{3}$/.test(budgetCurrency)) throw new Error('budgetCurrency must be a 3-letter code');
         const travelersCount = this.num(r.travelersCount, 'travelersCount') ?? 1;
         if (!Number.isInteger(travelersCount) || travelersCount < 1) {
@@ -1518,7 +1518,7 @@ export class AdminImportService {
         if (longitude !== undefined && (longitude < -180 || longitude > 180)) throw new Error('longitude must be between -180 and 180');
         const estimatedCost = this.num(r.estimatedCost, 'estimatedCost') ?? 0;
         if (estimatedCost < 0) throw new Error('estimatedCost cannot be negative');
-        const currency = (this.str(r.currency) || trip.currency || 'USD').toUpperCase();
+        const currency = (this.str(r.currency) || trip.currency || 'INR').toUpperCase();
         if (!/^[A-Z]{3}$/.test(currency)) throw new Error('currency must be a 3-letter code');
 
         // Find or create the day

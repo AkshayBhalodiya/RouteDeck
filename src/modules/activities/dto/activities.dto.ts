@@ -37,7 +37,7 @@ export class SearchActivitiesDto {
   @IsOptional()
   @IsString()
   @Length(3, 3)
-  currency?: string = 'USD';
+  currency?: string = 'INR';
 
   @ApiPropertyOptional({ example: 0 })
   @IsOptional()

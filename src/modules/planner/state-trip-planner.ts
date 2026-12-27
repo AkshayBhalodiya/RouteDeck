@@ -46,7 +46,7 @@ export function planStateTrip(input: StateTripInput): StatePlanResult {
   if (total !== input.dates.length) throw new Error(`The cities have ${total} days but the trip has ${input.dates.length}`);
   const pace = PACE_RULES[input.pace] ?? PACE_RULES[TravelPace.BALANCED];
   const interests = [...new Set(input.interests.map((i) => i.trim().toUpperCase()).filter(Boolean))];
-  const currency = (input.currency || 'USD').toUpperCase();
+  const currency = (input.currency || 'INR').toUpperCase();
   const used = new Set<string>();
   const days: PlannedDay[] = [];
   const cities: StateTripCity[] = [];

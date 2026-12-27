@@ -43,7 +43,7 @@ export class FlightsIntegrationService {
       destinationLocationCode: query.destination,
       departureDate: query.departureDate,
       adults: String(query.adults || 1),
-      currencyCode: query.currency || 'USD',
+      currencyCode: query.currency || 'INR',
       max: '10',
     });
     if (query.returnDate) params.set('returnDate', query.returnDate);
@@ -70,7 +70,7 @@ export class FlightsIntegrationService {
         offer.itineraries?.[0]?.segments?.slice(-1)?.[0]?.arrival?.at || null,
       price: {
         amount: parseFloat(offer.price?.total || '0'),
-        currency: offer.price?.currency || query.currency || 'USD',
+        currency: offer.price?.currency || query.currency || 'INR',
       },
       bookingUrl: null,
     }));

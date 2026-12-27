@@ -17,7 +17,7 @@ export class UserPreference {
   @Prop({ type: String, default: null, uppercase: true, maxlength: 2 })
   homeCountry: string | null;
 
-  @Prop({ type: String, default: 'USD', uppercase: true, maxlength: 3 })
+  @Prop({ type: String, default: 'INR', uppercase: true, maxlength: 3 })
   preferredCurrency: string;
 
   @Prop({ type: String, default: 'en', lowercase: true, maxlength: 10 })

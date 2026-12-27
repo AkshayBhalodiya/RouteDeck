@@ -52,5 +52,5 @@ export class SearchFlightsDto {
   @IsOptional()
   @IsString()
   @Length(3, 3)
-  currency?: string = 'USD';
+  currency?: string = 'INR';
 }

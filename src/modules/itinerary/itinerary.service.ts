@@ -383,7 +383,7 @@ export class ItineraryService {
       currency: (
         dto.estimatedCost?.currency ||
         trip.budgetCurrency ||
-        'USD'
+        'INR'
       ).toUpperCase(),
       displayOrder: Number.MAX_SAFE_INTEGER,
       externalBookingRef: dto.externalBookingRef || null,

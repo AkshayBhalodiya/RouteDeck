@@ -43,7 +43,7 @@ export class Destination {
   @Prop({ type: String, required: true, default: 'UTC' })
   timezone: string;
 
-  @Prop({ type: String, required: true, uppercase: true, maxlength: 3, default: 'USD' })
+  @Prop({ type: String, required: true, uppercase: true, maxlength: 3, default: 'INR' })
   localCurrency: string;
 
   @Prop({ type: String, default: null })
