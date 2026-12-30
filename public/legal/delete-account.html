@@ -1,0 +1,73 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Delete your account · RouteDeck</title>
+<meta name="description" content="How to delete your RouteDeck account and data, in the app or on the web.">
+<link rel="stylesheet" href="/legal/legal.css">
+</head>
+<body>
+<header class="site"><div class="wrap">
+  <img src="/admin/logo.png" alt="">
+  <a class="brand" href="/delete-account">RouteDeck</a>
+  <nav class="legal"><a href="/privacy">Privacy</a><a href="/terms">Terms</a><a href="/delete-account">Delete account</a></nav>
+</div></header>
+<main><div class="wrap">
+<h1>Delete your RouteDeck account</h1>
+<p class="updated">For the RouteDeck travel planning app on Android · Last updated: {{UPDATED}}</p>
+
+<p>You can delete your RouteDeck account and its data at any time, in the app or on this page.</p>
+
+<h2>In the app</h2>
+<ol>
+  <li>Open RouteDeck and go to <strong>Profile</strong>.</li>
+  <li>Under <strong>App</strong>, tap <strong>Delete account</strong>.</li>
+  <li>Enter your password, tick the confirmation and tap <strong>Delete account</strong>.</li>
+</ol>
+
+<h2>On the web</h2>
+<div class="card">
+  <form id="delete-form" novalidate>
+    <label for="email">Email of your RouteDeck account</label>
+    <input id="email" name="email" type="email" autocomplete="username" required>
+    <label for="password">Password</label>
+    <input id="password" name="password" type="password" autocomplete="current-password" required>
+    <label for="reason">Why are you leaving? (optional)</label>
+    <textarea id="reason" name="reason" maxlength="500"></textarea>
+    <label class="check"><input id="confirm" type="checkbox" required> <span>I understand my account will be closed now and permanently erased after 30 days.</span></label>
+    <button id="submit" type="submit">Delete my account</button>
+    <div id="result" class="notice" role="status" aria-live="polite" hidden></div>
+  </form>
+  <p class="muted">Forgot your password? Use <strong>Forgot password</strong> on the app's sign-in screen first. Can't sign in at all? Email {{CONTACT}} from your account's email address and we will delete the account for you.</p>
+</div>
+
+<h2>What happens next</h2>
+<ul>
+  <li>Your account is closed straight away and you are signed out on every device.</li>
+  <li>For 30 days you can change your mind: choose <strong>Reactivate account</strong> on the app's sign-in screen.</li>
+  <li>After 30 days your account is permanently erased and cannot be recovered.</li>
+</ul>
+
+<h2>What is deleted</h2>
+<ul>
+  <li>Your account: name, email address, password hash, profile photo and sign-in sessions.</li>
+  <li>Your travel preferences and saved places.</li>
+  <li>Trips that only you are on, with their itinerary, notes, expenses and invitations.</li>
+  <li>Your membership of trips other people are on, and invitations sent to you.</li>
+  <li>Your notifications and search history.</li>
+</ul>
+
+<h2>What is kept</h2>
+<ul>
+  <li><strong>Trips shared with other people</strong> stay for the other members. If you own one, it passes to another member. Notes and expenses you added to it stay in that trip without your name.</li>
+  <li><strong>Feedback and place reports</strong> you sent are kept without your name or email, to help us improve the app.</li>
+  <li>Records we must keep by law, if any, for as long as the law requires.</li>
+  <li>Usage analytics already sent to Google Analytics for Firebase is not linked to your account and expires after up to 14 months.</li>
+</ul>
+<p>See our <a href="/privacy">Privacy Policy</a> for more.</p>
+</div></main>
+<footer class="site"><div class="wrap"><a href="/privacy">Privacy Policy</a> · <a href="/terms">Terms of Service</a> · <a href="/delete-account">Delete your account</a></div></footer>
+<script src="/legal/delete-account.js"></script>
+</body>
+</html>

@@ -4,6 +4,7 @@ import { DocumentBuilder, SwaggerModule } from '@nestjs/swagger';
 import * as fs from 'fs';
 import helmet from 'helmet';
 import * as path from 'path';
+import { registerLegalPages } from './common/legal/legal-pages';
 
 function resolveAdminDir(): string {
   const candidates = [
@@ -50,6 +51,9 @@ export function configureApp(app: NestExpressApplication) {
   httpAdapter.get('/admin/logo.png', (_req: any, res: any) => {
     res.sendFile(path.join(adminDir, 'logo.png'));
   });
+
+  // Privacy policy, terms and account deletion: public pages linked from Google Play.
+  registerLegalPages(httpAdapter);
 
   app.useStaticAssets(path.join(process.cwd(), 'uploads'), {
     prefix: '/uploads/',
