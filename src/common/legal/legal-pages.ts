@@ -14,6 +14,9 @@ export const LEGAL_PAGE_ROUTES: Record<string, string[]> = {
   'delete-account.html': ['/delete-account', '/account-deletion'],
 };
 
+/** Public contact address shown on the pages. LEGAL_CONTACT_EMAIL overrides it. */
+export const DEFAULT_CONTACT_EMAIL = 'routedeck01@gmail.com';
+
 const EMAIL_RE = /^[^\s@<>"']+@[^\s@<>"']+\.[^\s@<>"']+$/;
 
 function escapeHtml(value: string): string {
@@ -22,7 +25,7 @@ function escapeHtml(value: string): string {
   );
 }
 
-/** Contact line for the pages: a mailto link when LEGAL_CONTACT_EMAIL is a valid address. */
+/** Contact line for the pages: a mailto link, or a placeholder if the address is not valid. */
 export function contactHtml(email: string | undefined): string {
   const value = (email || '').trim();
   if (!EMAIL_RE.test(value)) {
@@ -62,7 +65,7 @@ export function registerLegalPages(httpAdapter: any, legalDir = resolveLegalDir(
     if (html === undefined) {
       html = renderLegalPage(
         fs.readFileSync(path.join(legalDir, file), 'utf8'),
-        process.env.LEGAL_CONTACT_EMAIL,
+        process.env.LEGAL_CONTACT_EMAIL?.trim() || DEFAULT_CONTACT_EMAIL,
       );
       cache.set(file, html);
     }

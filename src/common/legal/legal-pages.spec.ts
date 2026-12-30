@@ -2,6 +2,7 @@ import * as fs from 'fs';
 import * as path from 'path';
 import {
   contactHtml,
+  DEFAULT_CONTACT_EMAIL,
   LEGAL_PAGE_ROUTES,
   LEGAL_PAGES_UPDATED,
   renderLegalPage,
@@ -14,6 +15,10 @@ describe('legal pages', () => {
     expect(contactHtml(undefined)).toContain('[contact email to be added]');
     expect(contactHtml('not an email')).toContain('[contact email to be added]');
     expect(contactHtml('<script>@x.com')).toContain('[contact email to be added]');
+  });
+
+  it('defaults to the RouteDeck contact address', () => {
+    expect(DEFAULT_CONTACT_EMAIL).toBe('routedeck01@gmail.com');
   });
 
   it('links a valid contact email', () => {
