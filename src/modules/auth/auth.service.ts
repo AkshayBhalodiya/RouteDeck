@@ -15,7 +15,6 @@ import {
   AccountStatus,
   AuthProvider,
   NotificationType,
-  TripRole,
   UserRole,
 } from '../../common/enums';
 import {
@@ -32,13 +31,12 @@ import {
   RefreshToken,
   RefreshTokenDocument,
 } from '../../database/schemas/refresh-token.schema';
-import { TripMember, TripMemberDocument } from '../../database/schemas/trip-member.schema';
-import { Trip, TripDocument } from '../../database/schemas/trip.schema';
 import {
   UserPreference,
   UserPreferenceDocument,
 } from '../../database/schemas/user-preference.schema';
 import { User, UserDocument } from '../../database/schemas/user.schema';
+import { AccountPurgeService } from './account-purge.service';
 import { NotificationsService } from '../notifications/notifications.service';
 import { TripMembersService } from '../trip-members/trip-members.service';
 import {
@@ -64,13 +62,11 @@ export class AuthService {
     private readonly refreshTokenModel: Model<RefreshTokenDocument>,
     @InjectModel(PasswordResetToken.name)
     private readonly resetTokenModel: Model<PasswordResetTokenDocument>,
-    @InjectModel(Trip.name) private readonly tripModel: Model<TripDocument>,
-    @InjectModel(TripMember.name)
-    private readonly tripMemberModel: Model<TripMemberDocument>,
     private readonly jwtService: JwtService,
     private readonly configService: ConfigService,
     private readonly notificationsService: NotificationsService,
     private readonly tripMembersService: TripMembersService,
+    private readonly accountPurge: AccountPurgeService,
   ) {}
 
   private normalizeEmail(email: string): string {
@@ -461,7 +457,9 @@ export class AuthService {
   }
 
   /**
-   * Scheduled permanent purge job (disabled by default via ACCOUNT_PURGE_ENABLED=false).
+   * Permanent purge for long-running hosts. On Vercel, @Cron never fires, so Vercel Cron
+   * calls GET /api/v1/internal/cron/purge-accounts instead (see vercel.json).
+   * This in-process timer runs only with ACCOUNT_PURGE_ENABLED=true.
    */
   @Cron(CronExpression.EVERY_DAY_AT_MIDNIGHT)
   async runPermanentPurgeJob() {
@@ -469,50 +467,8 @@ export class AuthService {
     if (!enabled) {
       return;
     }
-
     const retentionDays =
       this.configService.get<number>('retention.retentionDays') || 30;
-    const cutoff = new Date(
-      Date.now() - retentionDays * 24 * 60 * 60 * 1000,
-    );
-
-    const expiredUsers = await this.userModel
-      .find({
-        accountStatus: AccountStatus.DELETED,
-        deletedAt: { $lte: cutoff },
-      })
-      .limit(50)
-      .exec();
-
-    for (const user of expiredUsers) {
-      // Transfer shared trips to an eligible remaining member instead of deleting
-      const ownedTrips = await this.tripModel
-        .find({ ownerId: user._id, deletedAt: null })
-        .exec();
-
-      for (const trip of ownedTrips) {
-        const otherMember = await this.tripMemberModel
-          .findOne({ tripId: trip._id, userId: { $ne: user._id } })
-          .sort({ role: 1, joinedAt: 1 })
-          .exec();
-
-        if (otherMember) {
-          trip.ownerId = otherMember.userId;
-          await trip.save();
-          otherMember.role = TripRole.OWNER;
-          await otherMember.save();
-        } else {
-          trip.deletedAt = new Date();
-          await trip.save();
-        }
-      }
-
-      await this.tripMemberModel.deleteMany({ userId: user._id });
-      await this.refreshTokenModel.deleteMany({ userId: user._id });
-      await this.resetTokenModel.deleteMany({ userId: user._id });
-      await this.prefModel.deleteMany({ userId: user._id });
-      await this.userModel.deleteOne({ _id: user._id });
-      this.logger.log(`Permanently purged expired account ${user._id}`);
-    }
+    await this.accountPurge.purgeExpired(retentionDays, { timeBudgetMs: 60_000 });
   }
 }

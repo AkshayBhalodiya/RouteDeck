@@ -5,7 +5,9 @@
       "src": "api/index.ts",
       "use": "@vercel/node",
       "config": {
-        "includeFiles": ["public/**"]
+        "includeFiles": [
+          "public/**"
+        ]
       }
     }
   ],
@@ -13,6 +15,12 @@
     {
       "src": "/(.*)",
       "dest": "/api/index.ts"
+    }
+  ],
+  "crons": [
+    {
+      "path": "/api/v1/internal/cron/purge-accounts",
+      "schedule": "0 21 * * *"
     }
   ]
 }
